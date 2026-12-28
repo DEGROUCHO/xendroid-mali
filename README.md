@@ -7,7 +7,7 @@
   <a href="../../releases"><img src="https://img.shields.io/github/downloads/DEGROUCHO/xendroid-mali/total?style=for-the-badge&color=2edc5a&labelColor=0d1117" alt="Downloads"></a>
   <a href="../../stargazers"><img src="https://img.shields.io/github/stars/DEGROUCHO/xendroid-mali?style=for-the-badge&color=2edc5a&labelColor=0d1117" alt="Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3-2edc5a?style=for-the-badge&labelColor=0d1117" alt="License"></a>
-  <a href="https://donate.stripe.com/fZucN52Br25Oaph0YV5kk01"><img src="https://img.shields.io/badge/donate-%E2%99%A5-ff5c8a?style=for-the-badge&labelColor=0d1117" alt="Donate"></a>
+  <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/donate-%E2%99%A5-ff5c8a?style=for-the-badge&labelColor=0d1117" alt="Donate"></a>
 </p>
 <p align="center">
   <img src="https://img.shields.io/badge/Android-10%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 10+">
@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <a href="https://donate.stripe.com/fZucN52Br25Oaph0YV5kk01"><img src="https://img.shields.io/badge/%F0%9F%92%96%20Support%20the%20project-Donate-ff5c8a?style=for-the-badge&logo=stripe&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="52"></a>
+  <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/%F0%9F%92%96%20Support%20the%20project-Donate-ff5c8a?style=for-the-badge&logo=kofi&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="52"></a>
 </p>
 <p align="center"><sub>Free forever, built on a real phone in spare hours. If it runs your games, a small donation pays for more games, more fps and cooler phones.</sub></p>
 
@@ -141,7 +141,7 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 
 <p>✅ playable · 🟡 boots and plays below 30 fps · 🟠 plays with major bugs · ❌ does not reach gameplay · — not measured · player reports come from people running this build on their own phones. Tried another game? <a href="../../issues/new?template=device-report.yml">Tell us how it runs</a>.</p>
 
-<p align="center"><b>Your game runs?</b> ⭐ <a href="../../stargazers">Star the repo</a> · 💖 <a href="https://donate.stripe.com/fZucN52Br25Oaph0YV5kk01">Donate</a> · 📝 <a href="../../issues/new?template=device-report.yml">Report it</a></p>
+<p align="center"><b>Your game runs?</b> ⭐ <a href="../../stargazers">Star the repo</a> · 💖 <a href="https://ko-fi.com/degroucho">Donate</a> · 📝 <a href="../../issues/new?template=device-report.yml">Report it</a></p>
 
 <a id="player-screenshots"></a>
 ### 📸 From the community
@@ -487,9 +487,9 @@ XenDroid Ultimate Mali is free, and it will stay free. It is built one game and 
 If it turned your phone into an Xbox 360 and you would like to say thanks, a small donation keeps the work going: more games booting, more fps, cooler phones, better audio. Never required, always appreciated.
 
 <p align="center">
-  <a href="https://donate.stripe.com/fZucN52Br25Oaph0YV5kk01"><img src="https://img.shields.io/badge/Support%20XenDroid%20Mali-Donate-ff5c8a?style=for-the-badge&logo=stripe&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="38"></a>
+  <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/Support%20XenDroid%20Mali-Donate-ff5c8a?style=for-the-badge&logo=kofi&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="38"></a>
 </p>
-<p align="center"><sub>Secure payment through Stripe. Starring the repo and sending device reports help just as much. Thank you! 🙏</sub></p>
+<p align="center"><sub>One-time or monthly, no account needed. Starring the repo and sending device reports help just as much. Thank you! 🙏</sub></p>
 
 ## 🙏 Credits
 

@@ -3,3 +3,6 @@ contact_links:
   - name: Questions and general chat
     url: https://github.com/DEGROUCHO/xendroid-mali/discussions
     about: Ask questions, share setups and results in Discussions.
+  - name: Support the project ❤
+    url: https://ko-fi.com/degroucho
+    about: XenDroid Mali is free. Donations on Ko-fi help pay for test phones and development time.

@@ -22,7 +22,6 @@
   <img src="https://img.shields.io/badge/UI-English%20%7C%20Italiano%20%7C%20%E4%B8%AD%E6%96%87-555?style=flat-square" alt="English / Italiano / 中文">
 </p>
 
-<h3 align="center">Xbox 360 games, playable on Mali phones.</h3>
 
 <p align="center">
   A performance fork of <a href="https://github.com/rfandango/XenDroid">XenDroid</a> (Xenia on Android).<br>

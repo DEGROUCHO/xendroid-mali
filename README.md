@@ -9,7 +9,7 @@
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DEGROUCHO/xendroid-mali?style=for-the-badge&label=download&color=2edc5a&labelColor=0d1117" alt="Download"></a>
   <a href="../../releases"><img src="https://img.shields.io/github/downloads/DEGROUCHO/xendroid-mali/total?style=for-the-badge&color=2edc5a&labelColor=0d1117" alt="Downloads"></a>
   <a href="../../stargazers"><img src="https://img.shields.io/github/stars/DEGROUCHO/xendroid-mali?style=for-the-badge&color=2edc5a&labelColor=0d1117" alt="Stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--3-2edc5a?style=for-the-badge&labelColor=0d1117" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2edc5a?style=for-the-badge&labelColor=0d1117" alt="License"></a>
   <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/donate-%E2%99%A5-ff5c8a?style=for-the-badge&labelColor=0d1117" alt="Donate"></a>
 </p>
 <p align="center">
@@ -493,15 +493,7 @@ The script builds the native core (`libe.so`, the slow part) and packages it wit
 | `src/xendroid-src/` | The emulator: Xenia core in C++ (`emulator-core/src/main/cpp/xenia/`), JNI, third-party libraries |
 | `src/xendroid-ui/` | The Android app (Kotlin, Jetpack Compose) |
 | `lab/build.sh` | Build script |
-| [`docs/LAB-NOTEBOOK.md`](docs/LAB-NOTEBOOK.md) | **Lab notebook**: every experiment and its verdict, failures included |
-| `lab/test/` | Phone test harness (`xdtest.py`), flicker/logcat checks, measurement history (900+ runs) |
-| `lab/build/analysis/` | Profile, thread and frame-replay analysis scripts |
-| [`docs/status/`](docs/status) | Project status, cause maps, plans |
-| [`docs/TEST-RULES.md`](docs/TEST-RULES.md) | How tests are run and judged |
-| [`research/`](research) | Mali driver r49p1 notes, errata, frame generation, thermal and RAM studies |
-| `tools/` | Mali GPU counters (`xd_gpuctr`), perf summaries, pass and bandwidth reports |
-
-The lab scripts were written for one phone and one build machine. Read them as reference, and expect to adapt them before running them elsewhere.
+| `docs/media/` | Pictures and charts for this page |
 
 </details>
 
@@ -578,7 +570,13 @@ Most people download, play and never see this page again. You've read this far: 
 
 ## 📄 License
 
-Xenia and XenDroid code is under the [BSD 3-Clause license](src/xendroid-src/emulator-core/src/main/cpp/xenia/LICENSE). The changes, scripts and documentation in this fork use the same license (see [LICENSE](LICENSE)). Third-party components keep their own licenses.
+The work of this project is under the **[GNU GPL, version 3 or later](LICENSE)**, with the additional terms in [NOTICE.md](NOTICE.md). If you publish something that contains it, you must:
+
+- **credit this project** in your app: "Based on XenDroid Ultimate Mali", with the link to this page;
+- **publish your complete source code** under the GPL too;
+- use your own name and logo.
+
+Xenia and XenDroid code stays under the [BSD 3-Clause license](LICENSES/BSD-3-Clause.txt), and third-party components keep their own licenses. Versions up to 1.0.5 were released under BSD 3-Clause.
 
 <sub>Xbox, Xbox 360 and all game names are trademarks of their respective owners. This project is not affiliated with Microsoft or with any game publisher.</sub>
 

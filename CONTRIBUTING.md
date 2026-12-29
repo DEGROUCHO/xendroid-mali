@@ -23,6 +23,8 @@ XenDroid Mali is free. A donation on [Ko-fi](https://ko-fi.com/degroucho) helps 
 - Do not trade image quality for fps. Changes must be lossless or visually identical.
 - Keep the shared core general. Per-game behavior belongs in `game_quirks.cc`, and only when a game really behaves differently.
 
+By opening a pull request you agree that your contribution is licensed under the GNU GPL, version 3 or later, with the additional terms in [NOTICE.md](NOTICE.md).
+
 ## Never include
 
 Games, BIOS files, keys or any copyrighted content.

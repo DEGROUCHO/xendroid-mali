@@ -12,6 +12,10 @@ Only one phone has been measured in depth, so every report from a different devi
 
 Tips for useful numbers: note whether the phone was charging and how warm it was. Heat and charging change fps a lot.
 
+## Support the project ❤
+
+XenDroid Mali is free. A donation on [Ko-fi](https://ko-fi.com/degroucho) helps buy test phones, so more devices and games get fixed.
+
 ## Pull requests
 
 - Keep each PR focused on one change, and explain what it fixes or speeds up.

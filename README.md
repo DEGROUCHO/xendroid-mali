@@ -95,7 +95,7 @@ Update in place: games, settings and save states are kept. [Full notes and downl
 
 | Game | Early Mali builds | **This release** | What changed |
 |:--|:--:|:--:|:--|
-| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | October build; 33–45 in heavy battles on 1.0.5 · the first game of this fork: stripes and rainbow textures fixed; its tuning became the default for every game · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
+| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | 33–45 in the most intense battles · the first game of this fork: stripes and rainbow textures fixed; its tuning became the default for every game · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
 | Call of Duty: Black Ops | 5–10 fps | **44–60 fps** | Global guest lock removed; memory coherency rebuilt; faster CPU recompiler (1.0.0) · also playable on a **Dimensity 8100** [#16](../../issues/16) |
 | Grand Theft Auto IV | 24 fps | **33–42 fps** | Fewer 4x transfers; black flashing fixed; split-screen tiling drawn once (−33% draws, 1.0.0) |
 | Halo: Reach | ~20 fps, rainbow artifacts | **30 fps** steady | MSAA 2×2 layout (+30%); rainbow fixed; GPU export copies cut from 24–34 MB to 0.3 MB per frame |

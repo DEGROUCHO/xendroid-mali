@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DEGROUCHO/xendroid-mali?style=for-the-badge&label=download&color=2edc5a&labelColor=0d1117" alt="Download"></a>
-  <a href="../../releases"><img src="https://img.shields.io/github/downloads/DEGROUCHO/xendroid-mali/total?style=for-the-badge&color=2edc5a&labelColor=0d1117" alt="Downloads"></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/downloads-12k%2B-2edc5a?style=for-the-badge&labelColor=0d1117" alt="Downloads"></a>
   <a href="../../stargazers"><img src="https://img.shields.io/github/stars/DEGROUCHO/xendroid-mali?style=for-the-badge&color=2edc5a&labelColor=0d1117" alt="Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2edc5a?style=for-the-badge&labelColor=0d1117" alt="License"></a>
   <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/donate-%E2%99%A5-ff5c8a?style=for-the-badge&labelColor=0d1117" alt="Donate"></a>

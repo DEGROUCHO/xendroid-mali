@@ -1,5 +1,6 @@
 package xendroid.compose
 
+import androidx.compose.material.icons.filled.Favorite
 import android.os.Build
 import android.os.Bundle
 import android.os.CombinedVibration
@@ -126,6 +127,11 @@ import xendroid.compose.gamepad.rememberAutoHide
 import xendroid.compose.data.GameButtons
 import xendroid.compose.data.KeymapStore
 import xendroid.compose.ui.saves.SavesStore
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import xendroid.compose.ui.theme.RunningRing
+import xendroid.compose.ui.theme.XdFont
 import java.io.File
 
 /**
@@ -169,6 +175,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         // Guest players: the on-screen pad + first controller, then three more controllers.
         private const val MAX_PADS = 4
         private const val RUMBLE_REARM_MS = 400L
+
+        // Below this a phone's motor only buzzes, the faint end of a controller's small motor.
+        private const val PHONE_RUMBLE_MIN = 24
         private const val MENU_TAB_GAME = 0
         private const val MENU_TAB_CONTROLS = 1
     }
@@ -211,6 +220,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
      *  phone): the adaptive limiter then paces at 120, or a steady half when the game
      *  can't hold it, instead of a fixed 60 cap. */
     private val PANEL_MAX_HZ = -1
+    /** Key of [heatOptsState] for whether the game's display refresh is held at 60 Hz: with
+     *  it "Free" stops at 60 and every game keeps its speed. */
+    private val GAME_REFRESH_CAP = "game_refresh_cap"
     private fun onValueOf(c: HeatCvar): Int {
         if (c.onValue != PANEL_MAX_HZ) return c.onValue
         val hz = runCatching {
@@ -229,7 +241,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             l10n("Fixed pace at the highest rate the game can hold. Off: free framerate", "Ritmo fisso al massimo che il gioco regge. Spento: framerate libero"),
             listOf(HeatCvar("GPU", "framerate_limit_adaptive"),
                 HeatCvar("GPU", "framerate_limit", onValue = PANEL_MAX_HZ),
-                HeatCvar("GPU", "guest_display_refresh_cap"))),
+                HeatCvar("GPU", "guest_display_refresh_cap")), optional = true),
         HeatOpt("pacing", l10n("Idle frame wait", "Attesa del frame a riposo"),
             l10n("Sleeps until its turn instead of spinning", "Dorme fino al suo turno invece di girare a vuoto"),
             listOf(HeatCvar("Video", "guest_swap_pacing"))),
@@ -357,6 +369,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     // Controller rumble (API 31+): each player's XInputSetState, polled every 16 ms and played
     // on the vibrators of that player's controller (player 1: the one that sent the last input).
     private val rumbleOn = mutableStateOf(true)
+    private val phoneRumbleOn = mutableStateOf(true)
+    private var phoneRumbleApplied = 0
+    private var phoneRumbleArmedAt = 0L
     private val rumbleDeviceId = IntArray(MAX_PADS) { -1 }
     private val rumbleApplied = IntArray(MAX_PADS)
     private val rumbleArmedAt = LongArray(MAX_PADS)
@@ -466,6 +481,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         statsDetailedState.value = statsPrefs.getBoolean("detailed", false)
         statsGraphState.value = statsPrefs.getBoolean("graph", false)
         rumbleOn.value = controllerPrefs.getBoolean("rumble", true)
+        phoneRumbleOn.value = controllerPrefs.getBoolean("rumble_phone", true)
         pcInput.setTitleId(currentTitleId)
 
         val gameUri = FrontendLaunch.resolveGamePath(this, intent)
@@ -1147,7 +1163,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         val gameKey = keyMap[keyCode]
             ?: return consumeIfGamepad(event) || super.onKeyDown(keyCode, event)
-        if (analogTriggerKey(gameKey, event)) return true
+        if (triggerKey(gameKey, event, true)) return true
         if (event.repeatCount == 0) {
             session.padKeyEvent(padOf(event.deviceId, event.source), gameKey, true, KEY_VALUE_UNUSED)
             return true
@@ -1168,7 +1184,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         val gameKey = keyMap[keyCode]
             ?: return consumeIfGamepad(event) || super.onKeyUp(keyCode, event)
-        if (analogTriggerKey(gameKey, event)) return true
+        if (triggerKey(gameKey, event, false)) return true
         session.padKeyEvent(padOf(event.deviceId, event.source), gameKey, false, KEY_VALUE_UNUSED)
         return true
     }
@@ -1180,13 +1196,27 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             (event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
                 event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK)
 
-    /** Pads with analog triggers may also send L2/R2 key events: the axis alone drives the
-     *  trigger, or the key's full press would cover its travel. */
-    private fun analogTriggerKey(gameKey: Int, event: KeyEvent): Boolean {
+    // Triggers (device, control) whose axis has really moved, and L2/R2 held as plain buttons.
+    // Some pads declare trigger axes that never move and only send the key events.
+    private val analogTriggers = HashSet<Pair<Int, Int>>()
+    private val triggerKeyHeld = Array(MAX_PADS) { BooleanArray(2) }
+
+    /** L2/R2 key events. Once a pad's axis is known to work it alone drives the trigger, or
+     *  the key's full press would cover its travel; until then the key is a full press. */
+    private fun triggerKey(gameKey: Int, event: KeyEvent, pressed: Boolean): Boolean {
         if (gameKey != KC_TRIGGER_L && gameKey != KC_TRIGGER_R) return false
-        val device = event.device ?: return false
-        return listOf(MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER,
-            MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS).any { device.getMotionRange(it) != null }
+        val axisKey = event.keyCode == KeyEvent.KEYCODE_BUTTON_L2 ||
+            event.keyCode == KeyEvent.KEYCODE_BUTTON_R2
+        val pad = padOf(event.deviceId, event.source)
+        val side = gameKey - KC_TRIGGER_L
+        if (axisKey && (event.deviceId to gameKey) in analogTriggers) {
+            triggerKeyHeld[pad][side] = false
+            return true
+        }
+        if (pressed && event.repeatCount > 0) return true
+        triggerKeyHeld[pad][side] = pressed
+        emitAxis(pad, gameKey, pressed, if (pressed) 255 else 0)
+        return true
     }
 
     /** PC controls switch with the device in use. Keyboards of controllers (their buttons carry
@@ -1248,6 +1278,31 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
      *  each one-shot ends, so it stops by itself within RUMBLE_SHOT_MS if polling stops. */
     private fun applyRumble() {
         for (pad in 0 until MAX_PADS) applyRumble(pad)
+        applyPhoneRumble()
+    }
+
+    private fun setPhoneRumbleOn(on: Boolean) {
+        phoneRumbleOn.value = on
+        controllerPrefs.edit().putBoolean("rumble_phone", on).apply()
+    }
+
+    /** Player 1's rumble on the phone itself, while playing with the touch or built-in
+     *  controls (no external controller on player 1). */
+    private fun applyPhoneRumble() {
+        val raw = if (phoneRumbleOn.value && session.booted && !uiHoldsPause() &&
+            rumbleDeviceId[0] < 0 && 0 !in padOfDevice.values) session.controllerRumble(0) else 0
+        val strength = maxOf(raw shr 8 and 0xFF, raw and 0xFF)
+        val want = if (strength < PHONE_RUMBLE_MIN) 0 else strength
+        val now = SystemClock.uptimeMillis()
+        if (want == phoneRumbleApplied &&
+            (want == 0 || now - phoneRumbleArmedAt < RUMBLE_REARM_MS)) return
+        runCatching {
+            val v = vibrator ?: (getSystemService(VIBRATOR_SERVICE) as Vibrator).also { vibrator = it }
+            if (want == 0) v.cancel() else v.vibrate(VibrationEffect.createOneShot(RUMBLE_SHOT_MS,
+                if (v.hasAmplitudeControl()) want else VibrationEffect.DEFAULT_AMPLITUDE))
+        }.onFailure { Log.w(TAG, "phone rumble failed", it) }
+        phoneRumbleApplied = want
+        phoneRumbleArmedAt = now
     }
 
     private fun applyRumble(pad: Int) {
@@ -1289,6 +1344,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun stopRumble() {
         for (pad in 0 until MAX_PADS) stopRumble(pad)
+        if (phoneRumbleApplied != 0) {
+            runCatching { vibrator?.cancel() }
+            phoneRumbleApplied = 0
+        }
     }
 
     private fun stopRumble(pad: Int) {
@@ -1323,8 +1382,20 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         val isJoystick = event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
         // A controller joins (takes a player) with its first real input, not with the resting
         // noise every connected pad streams: an idle second pad must not take player 1.
-        val pad = if (!isJoystick) 0 else padOfDevice[event.deviceId]
-            ?: if (joystickInUse(event)) padOf(event.deviceId, event.source) else return true
+        val pad = if (!isJoystick) 0 else padOfDevice[event.deviceId] ?: when {
+            joystickInUse(event) -> padOf(event.deviceId, event.source).also {
+                // Built-in controls take no player of their own: remember them, or the event
+                // that brings a stick or the hat back to rest would be dropped below.
+                if (event.deviceId !in padOfDevice) builtInPads.add(event.deviceId)
+            }
+            event.deviceId in builtInPads -> {
+                // Next to a controller on player 1 the built-in ones only let go of what they
+                // held: at rest they must not override it.
+                if (0 in padOfDevice.values) builtInPads.remove(event.deviceId)
+                0
+            }
+            else -> return true
+        }
         if (isJoystick && joystickInUse(event)) {
             usePcControls(false)
             if (event.deviceId != rumbleDeviceId[pad]) selectRumbleDevice(pad, event.deviceId)
@@ -1347,17 +1418,19 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         emitStick(pad, event.getAxisValue(MotionEvent.AXIS_Z), event.getAxisValue(MotionEvent.AXIS_RZ),
             KC_RTHUMB_LEFT, KC_RTHUMB_RIGHT, KC_RTHUMB_UP, KC_RTHUMB_DOWN)
         // Most pads report triggers as ANALOG axes (LTRIGGER/RTRIGGER, or BRAKE/GAS).
-        emitTrigger(pad, maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+        emitTrigger(pad, event.deviceId, maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_BRAKE)), KC_TRIGGER_L)
-        emitTrigger(pad, maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+        emitTrigger(pad, event.deviceId, maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
             event.getAxisValue(MotionEvent.AXIS_GAS)), KC_TRIGGER_R)
         return true
     }
 
     /** Analog trigger -> XInput's 0-255, the whole travel (throttle and brake in driving
      *  games). Pressed, for keystrokes, from XInput's own threshold. */
-    private fun emitTrigger(pad: Int, value: Float, gameKey: Int) {
+    private fun emitTrigger(pad: Int, deviceId: Int, value: Float, gameKey: Int) {
         val v = (value.coerceIn(0f, 1f) * 255f).roundToInt().let { if (it < TRIGGER_REST) 0 else it }
+        if (v > 0) analogTriggers.add(deviceId to gameKey)
+        else if (triggerKeyHeld[pad][gameKey - KC_TRIGGER_L]) return  // Held as a button.
         emitAxis(pad, gameKey, v >= TRIGGER_PRESSED, v)
     }
 
@@ -1407,6 +1480,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     // player, up to 4. Unplugging a controller frees its player. Controls built into the phone
     // (shoulder triggers of gaming phones) always stay on player 1.
     private val padOfDevice = HashMap<Int, Int>()
+    private val builtInPads = HashSet<Int>()
 
     private fun padOf(deviceId: Int, source: Int): Int {
         if (source and InputDevice.SOURCE_GAMEPAD != InputDevice.SOURCE_GAMEPAD &&
@@ -1427,6 +1501,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** A controller went away: nothing it held stays pressed, and its player is free. */
     private fun releasePad(deviceId: Int) {
+        builtInPads.remove(deviceId)
+        analogTriggers.removeAll { it.first == deviceId }
         val pad = padOfDevice.remove(deviceId) ?: return
         if (pad == 0) {
             if (session.booted) for (code in 0..23) {
@@ -1436,6 +1512,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             session.setPadConnected(pad, false)
         }
         axisPressed[pad].fill(false); axisValue[pad].fill(Int.MIN_VALUE)
+        triggerKeyHeld[pad].fill(false)
         hatLeft[pad] = false; hatUp[pad] = false; hatRight[pad] = false; hatDown[pad] = false
         if (rumbleDeviceId[pad] == deviceId) {
             stopRumble(pad)
@@ -1571,7 +1648,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 if (o.optional) c.offValue else onValueOf(c)))
                             else handle.getBool(c.section, c.name, if (o.optional) !c.onBool else c.onBool) == c.onBool
                         }
-                    }
+                    } + (GAME_REFRESH_CAP to handle.getBool("GPU", "guest_display_refresh_cap", true))
                 } finally {
                     handle.closeString()
                 }
@@ -1631,7 +1708,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         // Turning the game profile off must also release a previous manual cap.
         if (changes[profile] == false) resolved[cap30] = false
         if (changes[cap30] == true) resolved[profile] = true
-        val states = heatOptsState.value + resolved.mapKeys { it.key.id }
+        val states = heatOptsState.value + resolved.mapKeys { it.key.id } +
+            (resolved[profile]?.let { mapOf(GAME_REFRESH_CAP to it) } ?: emptyMap())
         val frameLimit = if (heatOptOn(states, cap30)) 30
             else if (heatOptOn(states, profile)) onValueOf(HeatCvar("GPU", "framerate_limit", onValue = PANEL_MAX_HZ))
             else 0
@@ -2029,11 +2107,16 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 else l10n("Closes the game after a second confirmation", "Chiude il gioco dopo una seconda conferma"),
                 Icons.Filled.ExitToApp, danger = true,
             ) { quitOrArm() },
+            // The address only: opening the browser over a paused game could get it closed for memory.
+            QmNote(l10n("Enjoying it? Support the project: ko-fi.com/degroucho", "Ti piace? Sostieni il progetto: ko-fi.com/degroucho"),
+                l10n("The button is in the library, on the heart", "Il pulsante è nella libreria, sul cuore"), Icons.Filled.Favorite),
         )
         val controls = listOf(
             QmSection("Controller"),
             QmToggle(l10n("Controller rumble", "Vibrazione del controller"), l10n("The controller vibrates when the game asks for it", "Il controller vibra quando il gioco lo chiede"),
                 QmIcons.Vibration, checked = rumbleOn.value) { setRumbleOn(it) },
+            QmToggle(l10n("Phone rumble", "Vibrazione del telefono"), l10n("The phone vibrates when you play with the touch or built-in controls", "Il telefono vibra quando giochi con i comandi touch o integrati"),
+                QmIcons.Vibration, checked = phoneRumbleOn.value) { setPhoneRumbleOn(it) },
             QmNote(l10n("Xbox button: opens and closes this menu", "Tasto Xbox: apre e chiude questo menu"),
                 l10n("Analog triggers: throttle and brake follow pressure", "Grilletti analogici: gas e freno seguono la pressione"), Icons.Filled.Info),
             QmSection(l10n("Sensitivity", "Sensibilità")),
@@ -2109,11 +2192,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             add(QmSection(l10n("Frame rate", "Fluidità")))
             add(QmSegmented(l10n("FPS limit", "Limite FPS"),
                 when (fpsMode) {
-                    0 -> l10n("Steady pace at the best rate the game can hold. Recommended",
-                        "Ritmo costante al massimo che il gioco regge. Consigliato")
+                    0 -> l10n("Steady pace: 60 if the game holds it, otherwise 40 or 30",
+                        "Ritmo costante: 60 se il gioco li regge, altrimenti 40 o 30")
                     1 -> l10n("Half the work in 60 FPS games: cooler phone, longer battery",
                         "Metà del lavoro nei giochi a 60: telefono più fresco, batteria più lunga")
-                    else -> l10n("As many FPS as possible. Some games may run too fast",
+                    else -> if (heat[GAME_REFRESH_CAP] != false)
+                        l10n("All the FPS the game can give, up to 60",
+                            "Tutti gli FPS che il gioco riesce a dare, fino a 60")
+                    else l10n("As many FPS as possible. Some games may run too fast",
                         "Più FPS possibili. Alcuni giochi possono andare troppo veloci")
                 },
                 QmIcons.Chart,
@@ -2427,30 +2513,35 @@ private fun rememberOverlayContrast(brightness: StateFlow<Float>): State<Float> 
     return anim.asState()
 }
 
-/** Shown from launch until the first presented frame; a tap dismisses it early. */
+/** Shown from launch until the first presented frame; a tap dismisses it early. The ring of
+ *  light runs around the X while the game loads. */
 @Composable
 private fun BootSplash(gameName: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     Box(
-        modifier.background(Color.Black).clickable(
-            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-            indication = null,
-            onClick = onDismiss,
-        ),
+        modifier
+            .background(Brush.radialGradient(listOf(Color(0xFF14401A), Color(0xFF050B05))))
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         androidx.compose.foundation.layout.Column(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            RunningRing(Modifier.size(148.dp))
             if (gameName.isNotBlank()) {
-                Text(gameName, color = Color.White, fontSize = 20.sp)
+                Text(
+                    gameName, color = Color.White, fontSize = 24.sp, fontFamily = XdFont,
+                    fontWeight = FontWeight.Light, textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 14.dp, start = 24.dp, end = 24.dp),
+                )
             }
             Text(
-                "Starting the game…",
-                color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp,
-                modifier = Modifier.padding(top = 6.dp, bottom = 14.dp),
-            )
-            androidx.compose.material3.LinearProgressIndicator(
-                modifier = Modifier.clip(RoundedCornerShape(2.dp)),
+                l10n("Starting the game…", "Avvio del gioco…"),
+                color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontFamily = XdFont,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
     }

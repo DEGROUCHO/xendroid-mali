@@ -1,5 +1,9 @@
 package xendroid.compose.ui.settings
 
+import xendroid.compose.ui.about.DonateNote
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.runtime.saveable.rememberSaveable
 import xendroid.compose.l10n
 import xendroid.compose.UiLanguage
 import android.app.Activity
@@ -7,6 +11,8 @@ import androidx.compose.ui.platform.LocalContext
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -68,6 +74,9 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     }
 
     var selected by remember { mutableStateOf<SettingsCategory?>(null) }
+    // Held here so that coming back from a category finds the list where it was left.
+    var query by rememberSaveable { mutableStateOf("") }
+    val indexState = rememberLazyGridState()
     val section = selected
     if (section == null) {
         SettingsIndex(
@@ -77,6 +86,9 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
             onBack = { vm.flush(); onBack() },
             values = values,
             vm = vm,
+            query = query,
+            onQuery = { query = it },
+            state = indexState,
         )
     } else {
         BackHandler { selected = null }
@@ -107,14 +119,18 @@ private fun SettingsIndex(
     onBack: () -> Unit,
     values: Map<String, SettingValue>,
     vm: SettingsViewModel,
+    query: String,
+    onQuery: (String) -> Unit,
+    state: LazyGridState,
 ) {
-    var query by remember { mutableStateOf("") }
+    BackHandler(enabled = query.isNotEmpty()) { onQuery("") }
     val total = remember(categories) { categories.sumOf { it.settings.size } }
     val modifiedTotal = categories.sumOf(modifiedCountOf)
     NxeSurface(enabled = true) {
         val results = remember(categories, query) { searchSettings(categories, query) }
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
+            state = state,
             modifier = Modifier.fillMaxSize().systemBarsPadding(),
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -130,11 +146,11 @@ private fun SettingsIndex(
             item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
                 TextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = onQuery,
                     placeholder = { Text(l10n("Search settings", "Cerca tra le impostazioni")) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                        if (query.isNotEmpty()) IconButton(onClick = { onQuery("") }) {
                             Icon(Icons.Default.Close, contentDescription = l10n("Clear", "Cancella"))
                         }
                     },
@@ -154,6 +170,13 @@ private fun SettingsIndex(
             }
             if (query.isBlank()) item(key = "language", span = { GridItemSpan(maxLineSpan) }) { LanguageRow() }
             if (query.isBlank()) item(key = "library_style", span = { GridItemSpan(maxLineSpan) }) { LibraryStyleRow() }
+            if (query.isBlank()) item(key = "donate", span = { GridItemSpan(maxLineSpan) }) {
+                GlassRow {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 10.dp)) {
+                        DonateNote(divider = false)
+                    }
+                }
+            }
             if (query.isNotBlank()) {
                 if (results.isEmpty()) item(key = "none", span = { GridItemSpan(maxLineSpan) }) {
                     Text(l10n("No settings contain “${query.trim()}”", "Nessuna impostazione contiene “${query.trim()}”"),
@@ -202,7 +225,7 @@ private fun SettingsCategoryDetail(
     }
 }
 
-/** UI language: follow the system, English or Italian. Changing it restarts the app. */
+/** UI language: follow the system or one of the languages the app has. Changing it restarts the app. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LanguageRow() {
@@ -211,14 +234,18 @@ private fun LanguageRow() {
     GlassRow {
         // The name sits above the choices: beside them it was squeezed onto three lines.
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-            Text("Language / Lingua", style = MaterialTheme.typography.titleSmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Language / Lingua / 语言", style = MaterialTheme.typography.titleSmall)
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             listOf(
                 UiLanguage.SYSTEM to l10n("System", "Sistema"),
                 UiLanguage.ENGLISH to "English",
                 UiLanguage.ITALIAN to "Italiano",
+                UiLanguage.CHINESE to "中文",
             ).forEach { (value, label) ->
-                FilterChip(
+                ChoiceChip(
                     selected = current == value,
                     onClick = { if (value != current) UiLanguage.setAndRestart(activity, value) },
                     label = { Text(label) },
@@ -244,7 +271,7 @@ private fun LibraryStyleRow() {
                 true to l10n("Xbox covers", "Copertine Xbox"),
                 false to l10n("Classic grid", "Griglia classica"),
             ).forEach { (value, label) ->
-                FilterChip(
+                ChoiceChip(
                     selected = dashboard == value,
                     onClick = { dashboard = value; LibraryStyle.setDashboard(context, value) },
                     label = { Text(label) },
@@ -262,6 +289,8 @@ private fun GlassRow(content: @Composable () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = GlassFill,
+        // The glass colour has no matching text colour: without this the text was black.
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, GlassEdge),
         content = content,
     )

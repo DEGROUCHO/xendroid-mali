@@ -224,6 +224,10 @@ extern std::atomic<int32_t> frame_pace_presenter_cpu;
 // Whether the thermal governor currently finds the device hot (its shading
 // rate step is active): waits then favor sleeping over responsiveness.
 extern std::atomic<bool> thermal_hot;
+// The CPU really runs well below its nominal clock (temperature or power
+// limit; the clock the system reports doesn't show it): busy waits then cost
+// speed elsewhere, so waits sleep right away.
+extern std::atomic<bool> cpu_clock_limited;
 // Host uptime (ms) until which the game counts as loading from storage: it
 // made a burst of blocking file calls (three within 100 ms; a single read now
 // and then is audio streaming). What its threads wait for is then not bound

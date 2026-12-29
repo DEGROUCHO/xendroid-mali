@@ -17,6 +17,12 @@
 namespace xe {
 namespace kernel {
 
+// A notification's area and number, without its version.
+static uint32_t QueueKey(XNotificationID id) {
+  const XNotificationKey key(id);
+  return uint32_t(key.mask_index) << 25 | key.local_id;
+}
+
 XNotifyListener::XNotifyListener(KernelState* kernel_state)
     : XObject(kernel_state, kObjectType) {}
 
@@ -26,7 +32,8 @@ void XNotifyListener::Initialize(uint64_t mask, uint32_t is_system,
                                  uint32_t max_version) {
   assert_false(wait_handle_);
 
-  wait_handle_ = xe::threading::Event::CreateManualResetEvent(false);
+  // A wait that sees the listener signaled takes the signal, as on the console.
+  wait_handle_ = xe::threading::Event::CreateAutoResetEvent(false);
   assert_not_null(wait_handle_);
   mask_ = mask;
   is_system_ = is_system;
@@ -35,7 +42,8 @@ void XNotifyListener::Initialize(uint64_t mask, uint32_t is_system,
   kernel_state_->RegisterNotifyListener(this);
 }
 
-void XNotifyListener::EnqueueNotification(XNotificationID id, uint32_t data) {
+void XNotifyListener::EnqueueNotification(XNotificationID id, uint32_t data,
+                                          bool signal) {
   auto key = XNotificationKey(id);
   // Ignore if the notification doesn't match our mask.
   if ((mask_ & uint64_t(1ULL << key.mask_index)) == 0) {
@@ -50,57 +58,48 @@ void XNotifyListener::EnqueueNotification(XNotificationID id, uint32_t data) {
     return;
   }
   auto global_lock = global_critical_region_.Acquire();
-  // The same notification right behind an identical pending one carries
-  // nothing new (only a repeat of the last one: an older duplicate would
-  // reorder state changes). Without this a title that never drains a
-  // repeated notification grows the queue without bound, every dequeue gets
-  // slower, and a save state refuses the listener.
-  if (!notifications_.empty() && notifications_.back().first == id &&
-      notifications_.back().second == data) {
+  // A repeat replaces the pending one's data, and still signals.
+  notifications_[QueueKey(id)] = {id, data};
+  if (signal) {
     wait_handle_->Set();
-    return;
   }
-  notifications_.push_back(std::pair<XNotificationID, uint32_t>(id, data));
-  wait_handle_->Set();
+}
+
+// The console keeps a queue per area and clears the signal when a read empties
+// one, even with notifications left in another area.
+void XNotifyListener::RemoveNotification(Notifications::iterator it) {
+  const uint32_t area = XNotificationKey(it->first).mask_index;
+  notifications_.erase(it);
+  auto rest = notifications_.lower_bound(area << 25);
+  if (rest == notifications_.end() ||
+      XNotificationKey(rest->first).mask_index != area) {
+    wait_handle_->Reset();
+  }
 }
 
 bool XNotifyListener::DequeueNotification(XNotificationID* out_id,
                                           uint32_t* out_data) {
   auto global_lock = global_critical_region_.Acquire();
-  bool dequeued = false;
-  if (notifications_.size()) {
-    dequeued = true;
-    auto it = notifications_.begin();
-    *out_id = it->first;
-    *out_data = it->second;
-    notifications_.erase(it);
-    if (!notifications_.size()) {
-      wait_handle_->Reset();
-    }
+  if (notifications_.empty()) {
+    return false;
   }
-  return dequeued;
+  auto it = notifications_.begin();
+  *out_id = it->second.first;
+  *out_data = it->second.second;
+  RemoveNotification(it);
+  return true;
 }
 
 bool XNotifyListener::DequeueNotification(XNotificationID id,
                                           uint32_t* out_data) {
   auto global_lock = global_critical_region_.Acquire();
-  if (!notifications_.size()) {
+  auto it = notifications_.find(QueueKey(id));
+  if (it == notifications_.end()) {
     return false;
   }
-  bool dequeued = false;
-  for (auto it = notifications_.begin(); it != notifications_.end(); ++it) {
-    if (it->first != id) {
-      continue;
-    }
-    dequeued = true;
-    *out_data = it->second;
-    notifications_.erase(it);
-    if (!notifications_.size()) {
-      wait_handle_->Reset();
-    }
-    break;
-  }
-  return dequeued;
+  *out_data = it->second.second;
+  RemoveNotification(it);
+  return true;
 }
 
 bool XNotifyListener::Save(ByteStream* stream) {
@@ -110,9 +109,9 @@ bool XNotifyListener::Save(ByteStream* stream) {
   stream->Write(is_system_);
   stream->Write(max_version_);
   stream->Write(notifications_.size());
-  for (auto pair : notifications_) {
-    stream->Write<uint32_t>(pair.first);
-    stream->Write<uint32_t>(pair.second);
+  for (const auto& [key, notification] : notifications_) {
+    stream->Write<uint32_t>(notification.first);
+    stream->Write<uint32_t>(notification.second);
   }
 
   return true;
@@ -134,10 +133,9 @@ object_ref<XNotifyListener> XNotifyListener::Restore(KernelState* kernel_state,
   // A bad count stops at the end of the payload (the caller then rejects the
   // stream) instead of looping on zeros.
   for (size_t i = 0; i < notification_count_ && !stream->failed(); i++) {
-    std::pair<XNotificationID, uint32_t> pair;
-    pair.first = stream->Read<uint32_t>();
-    pair.second = stream->Read<uint32_t>();
-    notify->notifications_.push_back(pair);
+    const XNotificationID id = stream->Read<uint32_t>();
+    const uint32_t data = stream->Read<uint32_t>();
+    notify->notifications_[QueueKey(id)] = {id, data};
   }
   // A listener with queued notifications is signaled (as EnqueueNotification
   // leaves it), or a guest waiting on its handle would never wake.

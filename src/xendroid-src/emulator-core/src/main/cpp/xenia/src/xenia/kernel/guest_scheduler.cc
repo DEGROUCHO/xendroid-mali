@@ -26,6 +26,7 @@
 #include <unistd.h>
 #endif
 
+#include "xenia/base/platform.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
@@ -151,6 +152,16 @@ DEFINE_uint32(guest_threads_critical_mask, 0,
               "Kernel");
 DEFINE_int32(guest_threads_placement_min_capacity_percent, 45,
              "See guest_threads_placement.", "Kernel");
+DEFINE_int32(
+    guest_threads_placement_throttled, 0,
+    "guest_threads_placement: what to do while the host keeps the busy fast "
+    "cores below guest_threads_throttled_clock_percent of their clock (power "
+    "or temperature limit), even though frames have no spare time. 0 = "
+    "nothing, 1 = move the threads that only spin in place to the slow cores, "
+    "2 = also the threads that do little work.",
+    "Kernel");
+DEFINE_int32(guest_threads_throttled_clock_percent, 88,
+             "See guest_threads_placement_throttled.", "Kernel");
 DEFINE_int32(guest_threads_placement_enter_percent, 38,
              "guest_threads_placement: a dispatch thread whose work (CPU time "
              "not spent spinning in place) is below this share of a core "
@@ -171,6 +182,17 @@ DEFINE_int32(
     "request (scheduler utilization clamp, 1-1024; 1024 is no cap) if the "
     "kernel lets an app do it. Probed once, safely. 0 = don't.",
     "Kernel");
+DEFINE_int32(cpu_clock_probe_limited_percent, 0,
+             "Once a second the real clock of the CPU core running the GPU "
+             "command thread is measured (a short run of dependent "
+             "instructions, under 0.1 ms). Below this share of its nominal "
+             "clock the chip is held back by its temperature or power limit: "
+             "threads with nothing to do then sleep at once instead of staying "
+             "awake for the next job. 0 = never measure.",
+             "Kernel");
+DEFINE_bool(log_cpu_clock_probe, false,
+            "Log every real clock measurement (cpu_clock_probe_limited_percent).",
+            "Kernel");
 DEFINE_bool(log_guest_threads_uclamp_probe, false,
             "Log at start whether this kernel lets the app set the "
             "utilization clamp of its own threads (sched_setattr).",
@@ -196,7 +218,9 @@ namespace kernel {
 // non-dispatch thread. Set by each CPU's RunLoop.
 static thread_local int t_current_cpu = -1;
 
-int GuestScheduler::CurrentDispatchCpu() { return t_current_cpu; }
+XE_FIBER_TLS_ACCESS int GuestScheduler::CurrentDispatchCpu() {
+  return t_current_cpu;
+}
 
 void GuestScheduler::WakeCpu(Cpu& cpu) {
   if (cpu.ready_event) {
@@ -264,7 +288,7 @@ static int64_t ScaledSpinParkNs(int64_t park_us) {
 
 // Off a dispatch thread there is no CPU to index, so the caller must bail.
 static bool OnDispatchThread(const char* what) {
-  if (t_current_cpu >= 0) {
+  if (GuestScheduler::CurrentDispatchCpu() >= 0) {
     return true;
   }
   XELOGW("GuestScheduler: {} called off a dispatch thread, ignoring", what);
@@ -350,6 +374,21 @@ static void PreemptCurrentFiber(void* /*raw_context*/) {
 // behind the caller on this same thread, which only a yield can let run. A
 // plain voluntary yield, not a quantum end, so a preempted-at-head fiber
 // keeps its slice semantics.
+namespace {
+// Marks a fiber that gave up the core in a spin wait, until it polls again.
+class SpinReleaseScope {
+ public:
+  explicit SpinReleaseScope(XThread* self)
+      : tick_(self->scheduler_links().spin_release_tick) {
+    tick_.store(Clock::host_tick_count_raw(), std::memory_order_seq_cst);
+  }
+  ~SpinReleaseScope() { tick_.store(0, std::memory_order_seq_cst); }
+
+ private:
+  std::atomic<uint64_t>& tick_;
+};
+}  // namespace
+
 static void SpinBackoffYieldFiber(void* /*raw_context*/) {
   XThread* self = XThread::GetCurrentFiberThread();
   if (!self) {
@@ -361,6 +400,7 @@ static void SpinBackoffYieldFiber(void* /*raw_context*/) {
     }
     return;
   }
+  SpinReleaseScope spin_release(self);
   auto* scheduler = self->kernel_state()->guest_scheduler();
   auto* context = self->thread_state()->context();
   if (context->preempt_requested) {
@@ -701,7 +741,7 @@ void GuestScheduler::EnqueueReady(XThread* thread, int cpu_index,
     }
     // A running fiber's context is not saved until it yields, so only the
     // dispatch thread that owns it, links.cpu, may re-queue it.
-    if (links.running && links.cpu != t_current_cpu) {
+    if (links.running && links.cpu != CurrentDispatchCpu()) {
       return;
     }
     if (links.queued) {
@@ -1039,15 +1079,15 @@ void GuestScheduler::SwitchTo(XThread* next) {
   {
     std::lock_guard<std::mutex> lock(lock_);
     assert_true(links.running);
-    cpus_[t_current_cpu].switch_seq.fetch_add(1, std::memory_order_relaxed);
-    cpus_[t_current_cpu].current_thread = next;
+    cpus_[CurrentDispatchCpu()].switch_seq.fetch_add(1, std::memory_order_relaxed);
+    cpus_[CurrentDispatchCpu()].current_thread = next;
     // Grant a fresh slice only if the previous one was consumed. A preempted
     // thread resumes with its remainder, so its quantum end still arrives.
     if (!links.quantum_deadline_tick) {
       links.quantum_deadline_tick =
           Clock::host_tick_count_raw() + quantum_ticks_;
     }
-    cpus_[t_current_cpu].quantum_deadline_tick = links.quantum_deadline_tick;
+    cpus_[CurrentDispatchCpu()].quantum_deadline_tick = links.quantum_deadline_tick;
   }
   stats_.switches.fetch_add(1, std::memory_order_relaxed);
   XThread::SetCurrentThread(next);
@@ -1056,12 +1096,15 @@ void GuestScheduler::SwitchTo(XThread* next) {
   // already served it. A raise racing this clear is restored by the watchdog.
   next->thread_state()->context()->preempt_requested =
       snapshot_active_.load(std::memory_order_acquire) ? 1 : 0;
+  auto& on_cpu = on_cpu_[CurrentDispatchCpu()];
+  on_cpu.store(next->guest_object(), std::memory_order_relaxed);
   next->fiber()->SwitchTo();
+  on_cpu.store(0, std::memory_order_relaxed);
   // Back on the idle fiber.
   {
     std::lock_guard<std::mutex> lock(lock_);
     links.running = false;
-    cpus_[t_current_cpu].current_thread = nullptr;
+    cpus_[CurrentDispatchCpu()].current_thread = nullptr;
     // A bump that reached it while parking is moot but would head-queue it
     // when its wait ends.
     if (links.blocked) {
@@ -1139,7 +1182,7 @@ void GuestScheduler::YieldToScheduler() {
       xe::global_critical_region::is_held_by_current_thread()) {
     ReportGlobalLockHazard();
   }
-  cpus_[t_current_cpu].idle_fiber->SwitchTo();
+  cpus_[CurrentDispatchCpu()].idle_fiber->SwitchTo();
 }
 
 void GuestScheduler::ExitIfTerminated() {
@@ -1174,7 +1217,7 @@ bool GuestScheduler::YieldCurrentThread(bool quantum_end, bool to_lower) {
   // next call takes the slow path.
   if (!quantum_end && !links.preempted && self->suspend_count() == 0 &&
       !self->thread_state()->context()->preempt_requested) {
-    const Cpu& cpu = cpus_[t_current_cpu];
+    const Cpu& cpu = cpus_[CurrentDispatchCpu()];
     if (cpu.ready_summary.load(std::memory_order_relaxed) == 0 &&
         !cpu.repoll_now.load(std::memory_order_relaxed)) {
       return false;  // nothing else ran, which is exactly what we report
@@ -1189,12 +1232,12 @@ bool GuestScheduler::YieldCurrentThread(bool quantum_end, bool to_lower) {
   if (!links.preempted) {
     links.quantum_deadline_tick = 0;
   }
-  int cpu_index = t_current_cpu;
+  int cpu_index = CurrentDispatchCpu();
   uint64_t seq_before =
       cpus_[cpu_index].switch_seq.load(std::memory_order_relaxed);
   // Re-queue on the current CPU, not the affinity CPU, because our context is
   // not saved until the yield below and another CPU must not grab it yet.
-  EnqueueReady(self, t_current_cpu, to_lower);
+  EnqueueReady(self, CurrentDispatchCpu(), to_lower);
   YieldToScheduler();
   // Terminated while queued.
   ExitIfTerminated();
@@ -1207,6 +1250,27 @@ bool GuestScheduler::YieldCurrentThread(bool quantum_end, bool to_lower) {
          cpus_[cpu_index].switch_seq.load(std::memory_order_relaxed) -
                  seq_before >
              1;
+}
+
+bool GuestScheduler::DispatchWanted(XThread* self) const {
+  if (self->scheduler_links().preempted || self->suspend_count() != 0 ||
+      self->thread_state()->context()->preempt_requested) {
+    return true;
+  }
+  const Cpu& cpu = cpus_[CurrentDispatchCpu()];
+  return cpu.ready_summary.load(std::memory_order_relaxed) != 0 ||
+         cpu.repoll_now.load(std::memory_order_relaxed) ||
+         (cpu.has_blocked.load(std::memory_order_relaxed) &&
+          Clock::QueryHostUptimeMillis() >= cpu.next_timed_repoll_ms);
+}
+
+bool GuestScheduler::IsOnCpu(uint32_t guest_object) const {
+  for (const auto& on_cpu : on_cpu_) {
+    if (on_cpu.load(std::memory_order_relaxed) == guest_object) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void GuestScheduler::NoteIdleSpin(bool other_ran) {
@@ -1307,6 +1371,12 @@ void GuestScheduler::NoteSpinSample(XThread* self, bool other_ran) {
 // Per dispatch thread, for the fiber that polled last on it (NotePollSpin).
 static thread_local PollSpinDetector t_poll_spin;
 
+static XE_FIBER_TLS_ACCESS PollSpinDetector& GetPollSpin() {
+  // Not a constant: callers must ask again after a fiber switch.
+  __asm__ volatile("" ::: "memory");
+  return t_poll_spin;
+}
+
 void GuestScheduler::NotePollSpin(bool is_yield, bool other_ran,
                                   uint32_t key, bool pulse) {
   const int32_t park_us = cvars::guest_poll_spin_park_us;
@@ -1317,7 +1387,7 @@ void GuestScheduler::NotePollSpin(bool is_yield, bool other_ran,
   if (!self) {
     return;
   }
-  PollSpinDetector& spin = t_poll_spin;
+  PollSpinDetector& spin = GetPollSpin();
   // What the poll loop looks like from here: where it polls from, what it
   // polls, and where compiled code keeps its loop state across a call - the
   // callee-saved registers (r14-r31), the stack pointer, and the frames of
@@ -1428,9 +1498,46 @@ void GuestScheduler::NotePollSpin(bool is_yield, bool other_ran,
 void GuestScheduler::CreditPollSpinGap(uint64_t host_ticks) {
   // Time the poller itself spent asleep inside a kernel call (the host event
   // pulse sleeps) is not time its loop spent doing something else.
-  PollSpinDetector& spin = t_poll_spin;
+  PollSpinDetector& spin = GetPollSpin();
   if (spin.owner() && spin.owner() == XThread::GetCurrentFiberThread()) {
     spin.NoteSlept(host_ticks);
+  }
+}
+
+void GuestScheduler::WaitForSpinningThreads() {
+  if (!enabled()) {
+    return;
+  }
+  // Highest priority below the real-time ones, where KeSetBasePriorityThread
+  // saturates.
+  constexpr int kTimeCriticalPriority = 17;
+  const uint64_t now = Clock::host_tick_count_raw();
+  const auto released = [now](XThread* thread) {
+    const uint64_t tick = thread->scheduler_links().spin_release_tick.load();
+    return tick && tick <= now && thread->priority() >= kTimeCriticalPriority;
+  };
+  // A frame of audio is 5.3 ms: never hold the next one back for longer than a
+  // small part of that.
+  const uint64_t deadline = now + Clock::host_tick_frequency_raw() / 2000;
+  while (!shutting_down_.load(std::memory_order_relaxed) &&
+         !snapshot_active()) {
+    bool waiting = false;
+    {
+      std::lock_guard<std::mutex> lock(lock_);
+      for (const Cpu& cpu : cpus_) {
+        waiting |= cpu.current_thread && released(cpu.current_thread);
+        for (int prio = kTimeCriticalPriority; prio < 32; ++prio) {
+          for (XThread* thread = cpu.ready_head[prio]; thread;
+               thread = thread->scheduler_links().ready_next) {
+            waiting |= released(thread);
+          }
+        }
+      }
+    }
+    if (!waiting || Clock::host_tick_count_raw() >= deadline) {
+      return;
+    }
+    xe::threading::NanoSleep(20000);
   }
 }
 
@@ -1715,7 +1822,7 @@ void GuestScheduler::NotifyThreadExited(XThread* thread) {
          thread->thread_name());
   // This CPU's dispatch loop reclaims it, since we can't drop the last handle
   // while running on its fiber.
-  cpus_[t_current_cpu].exited_thread = thread;
+  cpus_[CurrentDispatchCpu()].exited_thread = thread;
 }
 
 void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
@@ -1728,7 +1835,7 @@ void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
     ExitIfTerminated();
   }
   XThread* self = XThread::GetCurrentThread();
-  int cpu_index = t_current_cpu;
+  int cpu_index = CurrentDispatchCpu();
   // Gate only types whose every satisfying transition calls
   // WakeCooperativeWaiters, anything else polls every pass.
   XObject* wait_object = self->cooperative_wait_object();
@@ -1766,6 +1873,11 @@ void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
     // us before the backstop. Compare under the walk's own lock and poke this
     // CPU on a mismatch; returning to re-poll instead livelocks when the epoch
     // churns faster than a park roundtrip.
+    // The hint is stored before the epoch is read, as a signal bumps the epoch
+    // before it reads the hint (all seq_cst): at least one side sees the other.
+    // The other way around, a signal between the two was lost until the
+    // backstop when no other thread was blocked.
+    cpus_[cpu_index].has_blocked.store(true);
     if (gated) {
       uint32_t epoch_now = 0;
       bool epoch_gated = false;
@@ -1810,9 +1922,6 @@ void GuestScheduler::BlockCurrentThread(uint64_t deadline_ms,
     if (due && due < cpu.next_timed_repoll_ms) {
       cpu.next_timed_repoll_ms = due;
     }
-    // seq_cst pairs with the wake pre-filters' loads: epoch-read-then-store
-    // here vs bump-then-load there, so at least one side always sees the other.
-    cpu.has_blocked.store(true);
   }
   self->guest_object<X_KTHREAD>()->thread_state = KTHREAD_STATE_WAITING;
   YieldToScheduler();
@@ -2040,6 +2149,7 @@ void GuestScheduler::RunLoop(int cpu_index) {
     if (const int32_t idle_spin_us = cvars::guest_scheduler_idle_spin_us;
         idle_spin_us > 0 && dispatched_any_.load(std::memory_order_relaxed) &&
         !xe::cpu::backend::thermal_hot.load(std::memory_order_relaxed) &&
+        !xe::cpu::backend::cpu_clock_limited.load(std::memory_order_relaxed) &&
         !snapshot_active_.load(std::memory_order_relaxed) &&
         (now >= xe::cpu::backend::frame_slack_until_ms.load(
                     std::memory_order_relaxed) ||
@@ -2451,6 +2561,32 @@ std::string FormatWaitShape(const XThread::SchedulerLinks& links) {
   }
   return out;
 }
+
+// Return addresses up a parked fiber's guest back chain: each frame's word 0
+// is the caller's SP and the return address into the caller sits 8 below it.
+std::string FormatGuestCallers(XThread* thread) {
+  auto* context = thread->thread_state()->context();
+  auto* memory = thread->memory();
+  const uint32_t limit = thread->stack_limit();
+  const uint32_t base = thread->stack_base();
+  std::string out;
+  uint32_t sp = uint32_t(context->r[1]);
+  for (int depth = 0; depth < 16; ++depth) {
+    if (sp < limit || sp >= base || base - sp < 4) {
+      break;
+    }
+    uint32_t caller_sp =
+        xe::load_and_swap<uint32_t>(memory->TranslateVirtual(sp));
+    if (caller_sp <= sp || caller_sp > base || caller_sp - limit < 8) {
+      break;
+    }
+    out += fmt::format(
+        "{}{:08X}", depth ? "," : "",
+        xe::load_and_swap<uint32_t>(memory->TranslateVirtual(caller_sp - 8)));
+    sp = caller_sp;
+  }
+  return out;
+}
 }  // namespace
 
 void GuestScheduler::ReportNoProgress() {
@@ -2501,9 +2637,8 @@ void GuestScheduler::ReportNoProgress() {
     }
     // Parked fibers are the interesting half: the cycle is whatever they are
     // all waiting for.
-    int listed = 0;
-    for (XThread* t = cpu.blocked_head; t && listed < 8;
-         t = t->scheduler_links().ready_next, ++listed) {
+    for (XThread* t = cpu.blocked_head; t;
+         t = t->scheduler_links().ready_next) {
       auto& links = t->scheduler_links();
       XObject* obj = t->cooperative_wait_object();
       auto* context = t->thread_state()->context();
@@ -2513,12 +2648,24 @@ void GuestScheduler::ReportNoProgress() {
               : -1;
       XELOGW(
           "    blocked tid={:08X} '{}' last_safepoint={:08X} lr={:08X} on {} "
-          "obj={} wait={} gated={} alertable={} epoch={} deadline_in_ms={}",
+          "obj={} guest={:08X} wait={} gated={} alertable={} epoch={} "
+          "deadline_in_ms={} suspend={} callers={}",
           t->thread_id(), t->thread_name(),
           uint32_t(context->last_safepoint_pc), uint32_t(context->lr),
           WaitObjectKind(obj), static_cast<const void*>(obj),
-          FormatWaitShape(links), links.wait_gated ? 1 : 0,
-          links.wait_alertable ? 1 : 0, links.wait_epoch, due_in);
+          obj ? obj->guest_object() : 0u, FormatWaitShape(links),
+          links.wait_gated ? 1 : 0, links.wait_alertable ? 1 : 0,
+          links.wait_epoch, due_in, t->suspend_count(), FormatGuestCallers(t));
+    }
+    for (XThread* t = cpu.suspended_head; t;
+         t = t->scheduler_links().ready_next) {
+      auto* context = t->thread_state()->context();
+      XELOGW(
+          "    suspended tid={:08X} '{}' kthread={:08X} last_safepoint={:08X} "
+          "lr={:08X} suspend={} callers={}",
+          t->thread_id(), t->thread_name(), t->guest_object(),
+          uint32_t(context->last_safepoint_pc), uint32_t(context->lr),
+          t->suspend_count(), FormatGuestCallers(t));
     }
     // Ready-but-not-running fibers matter too: a queue that never drains
     // means the CPU is rotating between the same few spinners.
@@ -2642,6 +2789,10 @@ struct HostCpuTopology {
   cpu_set_t all_set;
   int cpu_count = 0;
   int slow_count = 0;
+  // One core of each faster clock domain, and its maximum clock.
+  int fast_cpu[4] = {};
+  uint32_t fast_max_freq[4] = {};
+  int fast_domain_count = 0;
   // Speed of the slowest slow core relative to the fastest core, in percent.
   uint32_t slow_speed_percent = 100;
 };
@@ -2696,6 +2847,15 @@ const HostCpuTopology& GetHostCpuTopology() {
           capacity_known = false;
         }
       }
+    }
+    for (int cpu = 0; cpu < t.cpu_count; ++cpu) {
+      if (CPU_ISSET(cpu, &t.slow_set) || t.fast_domain_count >= 4 ||
+          (t.fast_domain_count &&
+           t.fast_max_freq[t.fast_domain_count - 1] == max_freq[cpu])) {
+        continue;
+      }
+      t.fast_cpu[t.fast_domain_count] = cpu;
+      t.fast_max_freq[t.fast_domain_count++] = max_freq[cpu];
     }
     t.has_slow_cores = t.slow_count >= 2 && t.slow_count < t.cpu_count;
     t.capacity_known = capacity_known && t.has_slow_cores;
@@ -2827,6 +2987,70 @@ bool SetThreadUclampMax(int32_t tid, uint32_t util_max) {
 }  // namespace
 #endif  // __linux__
 
+void ProbeCpuClock() {
+#if defined(__linux__) && XE_ARCH_ARM64
+  if (cvars::cpu_clock_probe_limited_percent <= 0) {
+    return;
+  }
+  // One caller thread: no synchronization needed.
+  static uint64_t next_ms = 0;
+  static uint32_t average_percent = 0;
+  static std::array<uint32_t, 32> nominal_khz = {};
+  const uint64_t now_ms = Clock::QueryHostUptimeMillis();
+  if (now_ms < next_ms) {
+    return;
+  }
+  next_ms = now_ms + 1000;
+  const int cpu = sched_getcpu();
+  if (cpu < 0 || cpu >= int(nominal_khz.size())) {
+    return;
+  }
+  if (!nominal_khz[cpu]) {
+    nominal_khz[cpu] = ReadCpuSysfsValue(cpu, "cpufreq/cpuinfo_max_freq");
+    if (!nominal_khz[cpu]) {
+      return;
+    }
+  }
+  // Each instruction needs the previous one's result: one cycle each.
+  constexpr uint32_t kLoops = 1500, kInstructions = 16;
+  uint64_t best_ticks = UINT64_MAX;
+  uint64_t x = now_ms;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    const uint64_t begin = Clock::host_tick_count_raw();
+    for (uint32_t i = 0; i < kLoops; ++i) {
+      __asm__ __volatile__(
+          "eor %0, %0, #1\n add %0, %0, #1\n eor %0, %0, #1\n add %0, %0, #1\n"
+          "eor %0, %0, #1\n add %0, %0, #1\n eor %0, %0, #1\n add %0, %0, #1\n"
+          "eor %0, %0, #1\n add %0, %0, #1\n eor %0, %0, #1\n add %0, %0, #1\n"
+          "eor %0, %0, #1\n add %0, %0, #1\n eor %0, %0, #1\n add %0, %0, #1\n"
+          : "+r"(x));
+    }
+    best_ticks =
+        std::min(best_ticks, Clock::host_tick_count_raw() - begin);
+  }
+  if (!best_ticks || sched_getcpu() != cpu) {
+    return;
+  }
+  const uint64_t khz = uint64_t(kLoops) * kInstructions *
+                       (Clock::host_tick_frequency_raw() / 1000) / best_ticks;
+  const uint32_t percent = uint32_t(khz * 100 / nominal_khz[cpu]);
+  average_percent =
+      average_percent ? (average_percent * 3 + percent) / 4 : percent;
+  auto& limited = xe::cpu::backend::cpu_clock_limited;
+  const bool was = limited.load(std::memory_order_relaxed);
+  const uint32_t enter = uint32_t(cvars::cpu_clock_probe_limited_percent);
+  const bool is = average_percent < (was ? enter + 8 : enter);
+  if (is != was) {
+    limited.store(is, std::memory_order_relaxed);
+  }
+  if (cvars::log_cpu_clock_probe) {
+    XELOGI("CpuClockProbe: cpu {} {} MHz of {} ({}%, average {}%){}", cpu,
+           khz / 1000, nominal_khz[cpu] / 1000, percent, average_percent,
+           is ? " limited" : "");
+  }
+#endif
+}
+
 void GuestScheduler::ApplyPlacement(uint32_t restricted_mask,
                                     uint32_t clamped_mask,
                                     const char* reason) {
@@ -2908,6 +3132,25 @@ void GuestScheduler::PlacementGovernorTick() {
       backend::frame_limiter_probe.load(std::memory_order_relaxed)) {
     ApplyPlacement(0, 0, "limiter probe");
   }
+  if (cvars::guest_threads_placement_throttled > 0 &&
+      now_ms - p.last_clock_ms >= 100) {
+    p.last_clock_ms = now_ms;
+    // The most throttled domain. With several cores' worth of work no fast
+    // core is idle, so a low clock isn't for lack of anything to run.
+    const HostCpuTopology& host = GetHostCpuTopology();
+    uint32_t clock_percent = host.fast_domain_count ? 1000 : 0;
+    for (int i = 0; i < host.fast_domain_count; ++i) {
+      clock_percent = std::min(
+          clock_percent,
+          uint32_t(uint64_t(ReadCpuSysfsValue(host.fast_cpu[i],
+                                              "cpufreq/scaling_cur_freq")) *
+                   100 / host.fast_max_freq[i]));
+    }
+    if (clock_percent) {
+      p.clock_percent_sum += clock_percent;
+      ++p.clock_samples;
+    }
+  }
   const uint64_t elapsed_ms = now_ms - p.last_eval_ms;
   if (elapsed_ms < 1000) {
     return;
@@ -2967,6 +3210,29 @@ void GuestScheduler::PlacementGovernorTick() {
     return;
   }
 
+  // Two seconds in a row to enter, five to leave.
+  if (p.clock_samples) {
+    uint32_t used_percent = 0;
+    for (int i = 0; i < kMaxCpus; ++i) {
+      used_percent += p.util_percent[i];
+    }
+    const uint32_t clock_percent = p.clock_percent_sum / p.clock_samples;
+    const bool low = used_percent >= 200 &&
+                     int32_t(clock_percent) <
+                         cvars::guest_threads_throttled_clock_percent;
+    p.throttled_seconds = low ? p.throttled_seconds + 1 : 0;
+    p.clear_seconds = low ? 0 : p.clear_seconds + 1;
+    const bool throttled = p.throttled ? p.clear_seconds < 5
+                                       : p.throttled_seconds >= 2;
+    if (throttled != p.throttled) {
+      XELOGI("ThreadPlacement: fast cores at {}% of their clock, throttled={}",
+             clock_percent, throttled);
+      p.throttled = throttled;
+    }
+  }
+  p.clock_percent_sum = p.clock_samples = 0;
+  in.throttled = p.throttled;
+  in.light_when_throttled = cvars::guest_threads_placement_throttled >= 2;
   in.presenter =
       backend::frame_pace_presenter_cpu.load(std::memory_order_relaxed);
   in.hot = backend::thermal_hot.load(std::memory_order_relaxed);

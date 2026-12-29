@@ -1,5 +1,8 @@
 package xendroid.compose.ui.pause
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.drawBehind
 import xendroid.compose.l10n
 
 import androidx.compose.foundation.background
@@ -77,7 +80,8 @@ fun QuickMenuPanel(
     Box(
         modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f * appear.value))
+            // Read while drawing: read here, every frame of the opening rebuilt the whole panel.
+            .drawBehind { drawRect(Color.Black, alpha = 0.62f * appear.value) }
             // Swallow taps meant for the game surface underneath.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
         contentAlignment = Alignment.Center,
@@ -115,7 +119,13 @@ fun QuickMenuPanel(
                             // Bring the section heading along when the row is the first under it.
                             val top = if (selected > 0 && tab.items[selected - 1] is QmSection) selected - 1
                             else selected
-                            listState.animateScrollToItem(top)
+                            // A row touched with a finger is on screen already: leave the list still.
+                            val info = listState.layoutInfo
+                            val shown = info.visibleItemsInfo.filter {
+                                it.offset >= info.viewportStartOffset &&
+                                    it.offset + it.size <= info.viewportEndOffset
+                            }.map { it.index }
+                            if (top !in shown || selected !in shown) listState.animateScrollToItem(top)
                         }
                     }
                     LazyColumn(
@@ -180,8 +190,12 @@ private fun Header(gameName: String, statusLine: String, onClose: () -> Unit) {
 private fun TabRail(tabs: List<QmTab>, tabIndex: Int, onSelectTab: (Int) -> Unit) {
     Column(
         Modifier.width(168.dp).fillMaxHeight().padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // The tabs scroll on a short screen instead of squeezing each other.
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
         tabs.forEachIndexed { i, t ->
             val on = i == tabIndex
             Row(
@@ -204,13 +218,13 @@ private fun TabRail(tabs: List<QmTab>, tabIndex: Int, onSelectTab: (Int) -> Unit
                 )
             }
         }
-        Spacer(Modifier.weight(1f))
+        }
         Text(
             l10n("LB / RB  change tab\nD-pad  move and adjust\nA  select    B  resume",
                 "LB / RB  cambia scheda\nCroce  muovi e regola\nA  scegli    B  riprendi"),
             style = XdType.caption,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+            modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 2.dp),
         )
     }
 }

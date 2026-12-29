@@ -32,6 +32,14 @@ DEFINE_bool(
     "GPU");
 #undef XE_GPU_ZERO_COPY_DEFAULT
 
+DEFINE_bool(
+    memexport_bound_ranges, false,
+    "Track only the elements a draw can write as written by a memory export, "
+    "where the vertex shader calculates the export index from the vertex index "
+    "and constants, instead of the whole stream. Off until measured on every "
+    "test game: a range that is too small would leave stale data.",
+    "GPU");
+
 DEFINE_bool(use_50Hz_mode, false, "Enables usage of PAL-50 mode.", "Console");
 
 DEFINE_path(trace_gpu_prefix, "scratch/gpu/",
@@ -87,13 +95,16 @@ DEFINE_uint32(
 UPDATE_from_uint32(framerate_limit, 2026, 10, 5, 12, 0);
 
 DEFINE_bool(
-    framerate_limit_adaptive, true,
+    framerate_limit_adaptive, false,
     "With framerate_limit of 40 or more: when the game can't hold the limit "
     "for 3 seconds, present at half of it (60 -> 30) at an even pace, and "
     "return to the full limit once a frame's work fits in 80% of the "
     "full-rate period for 6 seconds. Trades an uneven 35-50 FPS for a steady "
-    "30 with idle time, which is what lets the CPU and GPU clocks drop.",
+    "30 with idle time, which is what lets the CPU and GPU clocks drop. Off by "
+    "default: a game that runs at 40 should show 40 unless the player asks for "
+    "the steady pace.",
     "GPU");
+UPDATE_from_bool(framerate_limit_adaptive, 2026, 12, 29, 14, true);
 // Respect an explicitly disabled game profile, including pre-migration configs.
 DEFINE_uint32(
     framerate_limit_adaptive_mid, 0,

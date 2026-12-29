@@ -16,6 +16,7 @@
 
 #include "xenia/base/mutex.h"
 #include "xenia/base/platform.h"
+#include "xenia/base/vec128.h"
 
 namespace xe {
 class Exception;
@@ -126,6 +127,11 @@ class MMIOHandler {
     size_t length;
     // Inidicates this is a load (or conversely a store).
     bool is_load;
+    // Bytes of memory accessed, from 1 to 16.
+    size_t size;
+    // For a load that extends the sign, the bytes of the register it fills.
+    // Otherwise 0.
+    size_t sign_extend_size;
     // Indicates the memory must be swapped.
     bool byte_swap;
     // Source (for store) or target (for load) register.
@@ -162,6 +168,14 @@ class MMIOHandler {
 
   static bool TryDecodeLoadStore(const uint8_t* p,
                                  DecodedLoadStore& decoded_out);
+
+  // Reads or writes up to 16 bytes at any address in the range, as the host
+  // would in memory. The registers behind it are 32-bit, so a store to a part
+  // of one reads the rest of it first.
+  static vec128_t ReadRange(const MMIORange& range, uint32_t address,
+                            size_t size);
+  static void WriteRange(const MMIORange& range, uint32_t address, size_t size,
+                         const vec128_t& value);
 };
 
 }  // namespace cpu

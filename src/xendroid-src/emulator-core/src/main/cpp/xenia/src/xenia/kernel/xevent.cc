@@ -116,6 +116,13 @@ int32_t XEvent::Set(uint32_t priority_increment, bool wait) {
   event_->Set();
   memory()->TranslateVirtual<X_KEVENT*>(guest_object())->header.signal_state =
       1;
+  if (manual_reset_) {
+    // Releases every waiter parked right now, even if the event is reset
+    // before they get to run and poll it. After the state, so a waiter that
+    // sees it can't reset the event before this set lands, and before the wake
+    // below.
+    pulse_epoch_.fetch_add(1);
+  }
   WakeCooperativeWaiters();
   return 1;
 }
@@ -139,16 +146,18 @@ int32_t XEvent::Pulse(uint32_t priority_increment, bool wait) {
     Set(priority_increment, wait);
     return old_signal_state;
   }
-  if (manual_reset_) {
-    // Releases every waiter parked right now. Must precede the wake below.
-    pulse_epoch_.fetch_add(1);
-  }
   const uint64_t pulse_start_ticks = Clock::host_tick_count_raw();
   event_->Pulse();
   GuestScheduler::CreditPollSpinGap(Clock::host_tick_count_raw() -
                                     pulse_start_ticks);
   // Pulse leaves the event reset after releasing waiters.
   kevent->header.signal_state = 0;
+  if (manual_reset_) {
+    // Releases every waiter parked right now. After the state, so a waiter that
+    // sees it can't set the event before this reset lands, and before the wake
+    // below.
+    pulse_epoch_.fetch_add(1);
+  }
   WakeCooperativeWaiters();
   // A pulse nobody was waiting for did nothing: when a thread repeats it back
   // to back with nothing changed (kicking workers that are all busy while it
@@ -180,7 +189,15 @@ void XEvent::WaitCallback() {
 
 void XEvent::CooperativeWaitBegin(XThread* thread) { waiters_.Add(thread); }
 
-void XEvent::CooperativeWaitEnd(XThread* thread) { waiters_.Remove(thread); }
+// A waiter leaving an auto-reset event that is still set hands the set to the
+// next one in line.
+void XEvent::CooperativeWaitEnd(XThread* thread) {
+  auto* kevent = memory()->TranslateVirtual<X_KEVENT*>(guest_object());
+  if (waiters_.Remove(thread) && !manual_reset_ &&
+      kevent->header.signal_state) {
+    WakeCooperativeWaiters();
+  }
+}
 
 // An auto-reset set with a parked waiter belongs to the front of the queue.
 // NT wakes the first waiter directly, so a later poller must not steal it.

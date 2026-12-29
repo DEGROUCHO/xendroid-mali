@@ -33,6 +33,9 @@ class HostPathFile : public File {
   X_STATUS WriteSync(std::span<const uint8_t> buffer, size_t byte_offset,
                      size_t* out_bytes_written) override;
   X_STATUS SetLength(size_t length) override;
+  X_STATUS Flush() override {
+    return file_handle_->Flush() ? X_STATUS_SUCCESS : X_STATUS_IO_DEVICE_ERROR;
+  }
 
  private:
   std::unique_ptr<xe::filesystem::FileHandle> file_handle_;

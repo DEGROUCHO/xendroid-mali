@@ -131,6 +131,15 @@ class CommandProcessor {
   // Converts the reader's host pointer (+ offset) to a guest physical address.
   uint32_t GuestReadPtrOffset(int32_t offset = 0) const;
 
+  // The reader has already consumed the packet header. Its guest address
+  // is needed only for tracing. Avoid computing it for every packet when
+  // the backend and the address helper are compiled separately.
+  void TracePacketStart(uint32_t count) {
+    XE_UNLIKELY_IF(trace_writer_.is_open()) {
+      trace_writer_.WritePacketStart(GuestReadPtrOffset(-4), count);
+    }
+  }
+
  public:
   enum class SwapPostEffect {
     kNone,
@@ -256,6 +265,9 @@ class CommandProcessor {
       const reg::DC_LUT_30_COLOR* new_gamma_ramp_256_entry_table,
       const reg::DC_LUT_PWL_DATA* new_gamma_ramp_pwl_rgb,
       uint32_t new_gamma_ramp_rw_component);
+  // DC_LUT_AUTOFILL: fills the 256-entry table's channels that the
+  // DC_LUT_WRITE_EN_MASK value enables with the linear ramp.
+  void AutofillGammaRamp256EntryTable(uint32_t write_enable_mask);
   virtual void RestoreEdramSnapshot(const void* snapshot) = 0;
 
   void InitializeRingBuffer(uint32_t ptr, uint32_t size_log2);
@@ -504,6 +516,10 @@ class CommandProcessor {
 
   virtual void PollCompletedSubmission() {}
   virtual void ServiceMemoryRequests() {}
+  // A guest thread waits for GPU work already submitted: ServiceMemoryRequests
+  // has to be called again shortly, so no long sleeps.
+  virtual bool AreMemoryRequestsAwaiting() const { return false; }
+  uint32_t memory_request_poll_packet_ = 0;
   virtual bool HasMemoryProviders() const { return false; }
 
  public:
@@ -813,8 +829,15 @@ class CommandProcessor {
   void Pm4TraceLog(uint32_t opcode, uint32_t count, bool predicated);
   uint64_t bin_select_ = 0xFFFFFFFFull;
   uint64_t bin_mask_ = 0xFFFFFFFFull;
+  // Whether a draw has been issued since the last SCREEN_EXT_INIT, so a screen
+  // extents report is no longer the empty box INIT sets.
+  bool screen_extents_drawn_ = true;
   // gpu_untile_predicated_tiling: inside a tiling pass the guest selects bins.
   bool UntileTiled() const { return uint32_t(bin_select_) != 0xFFFFFFFFu; }
+  // Set once a strip's resolve could not be served from its screen rows (the
+  // direct host resolve is off or doesn't support it): the guest goes back to
+  // drawing every strip, instead of keeping stale rows below the first one.
+  bool untile_unsupported_ = false;
   // New strip (bin select changed): its geometry comes before its resolves.
   void UntileSyncPhase() {
     if (bin_select_ != untile_phase_select_) {

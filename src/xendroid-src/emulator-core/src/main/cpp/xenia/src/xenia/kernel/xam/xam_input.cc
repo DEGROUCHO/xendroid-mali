@@ -108,7 +108,13 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
   }
 
   if (kernel_state()->xam_state()->IsUIActive()) {
-    return X_ERROR_SUCCESS;
+    // 58410A24
+    X_INPUT_STATE discarded_state = {};
+    auto input_system = kernel_state()->emulator()->input_system();
+    auto lock = input_system->lock();
+    return input_system->GetState(
+        user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
+        &discarded_state);
   }
 
   // Games call this with a NULL state ptr, probably as a query.
@@ -341,6 +347,14 @@ dword_result_t XamLrcGetInputWithSeek_entry(
   return X_ERROR_EMPTY;
 }
 DECLARE_XAM_EXPORT1(XamLrcGetInputWithSeek, kInput, kStub);
+
+dword_result_t XamLrcSetMediaState_entry(lpvoid_t media_state) {
+  if (!media_state) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamLrcSetMediaState, kInput, kStub);
 
 }  // namespace xam
 }  // namespace kernel

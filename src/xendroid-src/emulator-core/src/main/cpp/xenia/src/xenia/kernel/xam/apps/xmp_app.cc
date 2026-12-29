@@ -166,6 +166,13 @@ X_HRESULT XmpApp::XMPGetTitlePlaylistBufferSize(apu::XmpClient xmp_client,
   return X_E_SUCCESS;
 }
 
+App::Completion XmpApp::CompleteRequest(X_HRESULT result) const {
+  // xam 16747 81702DF0: a failure reads as ERROR_FUNCTION_FAILED, with the
+  // HRESULT as the extended error.
+  return {XFAILED(result) ? X_ERROR_FUNCTION_FAILED : X_ERROR_SUCCESS, result,
+          0};
+}
+
 X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length) {
   // NOTE: buffer_length may be zero or valid.
@@ -603,6 +610,25 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           uint32_t(args->xmp_client.get()), args->workspace_type.get(),
           args->storage_ptr.get(), args->storage_length.get());
       return X_E_SUCCESS;
+    }
+    case 0x00070046: {
+      // XMPGetMediaSource
+      // Called on when deleting music in storage
+      assert_true(!buffer_length ||
+                  buffer_length == sizeof(XMP_GET_MEDIA_SOURCE));
+      XMP_GET_MEDIA_SOURCE* args =
+          reinterpret_cast<XMP_GET_MEDIA_SOURCE*>(buffer);
+
+      XELOGD(
+          "XMPGetMediaSource({:08X}, {:08X}, {:08X}), "
+          "unimplemented",
+          uint32_t(args->xmp_client.get()), args->unk1.get(),
+          args->media_resources_ptr.get());
+      if (!args->media_resources_ptr) {
+        return X_E_INVALIDARG;
+      }
+      // Until valid source information provided
+      return X_E_FAIL;  // X_E_SUCCESS
     }
     case 0x00070053: {
       // Called on the blades dashboard Version 4532-5787 after clicking on the

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "xenia/base/assert.h"
@@ -258,6 +259,9 @@ class TextureCache {
   }
 
  protected:
+  // Every texture of the cache, for diagnostics.
+  const auto& textures() const { return textures_; }
+
   struct TextureKey {
     // Dimensions minus 1 are stored similarly to how they're stored in fetch
     // constants so fewer bits can be used, while the maximum size (8192 for 2D)
@@ -421,6 +425,25 @@ class TextureCache {
     bool MakePartUpToDateAndWatch(const global_unique_lock_type& global_lock,
                                   bool mips);
 
+    // Whether the texels of the outdated base or mips can be compared with the
+    // loaded ones. That takes texels loaded from the guest memory with nothing
+    // the GPU wrote among them.
+    bool IsContentComparable(const global_unique_lock_type& global_lock,
+                             bool is_mips) const;
+    // Returns whether the outdated base or mips need loading. Writes to their
+    // pages that leave the texels as loaded, as in a game keeping other data in
+    // the padding of small mips, need none. Call for each outdated part once
+    // its range is requested from the shared memory. No other range may be
+    // requested between that and the load.
+    bool PrepareContentLoad(bool is_mips, bool comparable);
+    // After PrepareContentLoad: the only rows of the base that have changed, or
+    // false to load all of them.
+    bool GetChangedRows(uint32_t& first_out, uint32_t& count_out) const {
+      first_out = content_[0].load_row_first;
+      count_out = content_[0].load_row_count;
+      return count_out != 0;
+    }
+
     void WatchCallback(const global_unique_lock_type& global_lock, bool is_mip);
     // Incremented by every base-level watch callback (any write to the base).
     uint32_t base_invalidation_epoch() const { return base_invalidation_epoch_; }
@@ -498,6 +521,40 @@ class TextureCache {
     SharedMemory::WatchHandle base_watch_handle_ = nullptr;
     uint32_t base_invalidation_epoch_ = 0;
     SharedMemory::WatchHandle mips_watch_handle_ = nullptr;
+
+    // Byte ranges holding the texels, relative to the base or the mip address.
+    // None for a layout that is not compared, tiled 3D or of too many pieces.
+    using ContentRuns = std::vector<std::pair<uint32_t, uint32_t>>;
+    void GetContentRuns(bool is_mips, ContentRuns& runs_out) const;
+    struct ContentState {
+      // Built for the first comparison.
+      ContentRuns runs;
+      bool are_runs_built = false;
+      // Hash of the texels as loaded.
+      uint64_t hash = 0;
+      // Hash of the texels being loaded, becomes the hash once they are
+      // watched.
+      uint64_t hash_pending = 0;
+      // SharedMemory::gpu_write_count when last made up to date.
+      uint64_t gpu_write_count = 0;
+      bool loaded = false;
+      bool is_hash_valid = false;
+      bool is_hash_pending = false;
+      // The last comparison found the texels to be the loaded ones.
+      bool is_unchanged = false;
+      // Hashes of the single rows, for the layouts loadable by rows.
+      std::vector<uint64_t> row_hashes;
+      std::vector<uint64_t> row_hashes_pending;
+      // Rows for the current load, all if the count is 0.
+      uint32_t load_row_first = 0;
+      uint32_t load_row_count = 0;
+    };
+    // Number of rows of a large linear texture without mips, that can be loaded
+    // partially, 0 for the others.
+    uint32_t GetLoadableRowCount() const;
+    bool PrepareContentLoadByRows(uint32_t row_count);
+    // For the base and the mips. Used only by the thread loading the textures.
+    ContentState content_[2];
   };
 
   // Rules of data access in load shaders:
@@ -772,7 +829,10 @@ class TextureCache {
                                       uint32_t num_format,
                                       uint32_t guest_swizzle,
                                       uint8_t swizzled_signs);
-  bool LoadTextureData(Texture& texture);
+  // |loaded_out| is whether the host texture has the guest data, true also when
+  // this returns false only because the guest has written to the texture since:
+  // it's still outdated then, but can be used for the current draw.
+  bool LoadTextureData(Texture& texture, bool* loaded_out = nullptr);
   void LoadTexturesData(Texture** textures, uint32_t n_textures);
   // Called by LoadTextureData before the texture's guest memory is requested
   // (which marks it as used in the current render pass).
@@ -922,6 +982,13 @@ class TextureCache {
   // Creation / destruction statistics (log_texture_cache_churn).
   uint64_t stat_textures_created_ = 0;
   uint64_t stat_textures_created_bytes_ = 0;
+  uint64_t stat_reloads_unchanged_ = 0;
+  uint64_t stat_reloads_unchanged_bytes_ = 0;
+  uint64_t stat_reloads_by_rows_ = 0;
+  uint64_t stat_reload_rows_loaded_ = 0;
+  uint64_t stat_reload_rows_total_ = 0;
+  uint64_t stat_reload_rows_gpu_ = 0;
+  uint64_t stat_reload_rows_changed_ = 0;
   uint64_t stat_textures_destroyed_ = 0;
   uint64_t stat_textures_destroyed_bytes_ = 0;
   uint64_t stat_churn_log_time_ = 0;

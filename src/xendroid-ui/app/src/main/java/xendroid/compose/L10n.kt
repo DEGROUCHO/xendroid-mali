@@ -6,7 +6,8 @@ import android.content.Intent
 import java.util.Locale
 
 /**
- * UI language. Every user-visible string is written as l10n(english, italian); the choice is read
+ * UI language. Every user-visible string is written as l10n(english, italian); the other languages
+ * come from assets/lang (see [Translations]), looked up by the English text. The choice is read
  * once per process (MainActivity / EmulatorHostActivity onCreate), and changing it restarts the app
  * so strings cached in objects (setting descriptions, schema labels) follow it too.
  */
@@ -14,21 +15,37 @@ object UiLanguage {
     const val SYSTEM = "system"
     const val ENGLISH = "en"
     const val ITALIAN = "it"
+    const val CHINESE = "zh"
     private const val PREFS = "ui_language"
     private const val KEY = "language"
 
     @Volatile
-    var italian: Boolean = Locale.getDefault().language == ITALIAN
+    private var code: String = Locale.getDefault().language
+
+    /** The strings of a language kept in a file; null for English and Italian. */
+    @Volatile
+    var translations: Translations? = null
         private set
 
-    val locale: Locale get() = if (italian) Locale.ITALIAN else Locale.ENGLISH
+    val italian: Boolean get() = code == ITALIAN
+
+    val locale: Locale
+        get() = when (code) {
+            ITALIAN -> Locale.ITALIAN
+            CHINESE -> Locale.SIMPLIFIED_CHINESE
+            else -> Locale.ENGLISH
+        }
 
     fun init(context: Context) {
-        italian = when (get(context)) {
-            ITALIAN -> true
-            ENGLISH -> false
-            else -> Locale.getDefault().language == ITALIAN
-        }
+        val choice = get(context)
+        code = if (choice == SYSTEM) Locale.getDefault().language else choice
+        translations = if (code == CHINESE) load(context, code) else null
+    }
+
+    private fun load(context: Context, language: String): Translations? = try {
+        context.assets.open("lang/$language.txt").bufferedReader().useLines { Translations.parse(it) }
+    } catch (_: java.io.IOException) {
+        null
     }
 
     fun get(context: Context): String =
@@ -44,4 +61,5 @@ object UiLanguage {
     }
 }
 
-fun l10n(en: String, it: String): String = if (UiLanguage.italian) it else en
+fun l10n(en: String, it: String): String =
+    if (UiLanguage.italian) it else UiLanguage.translations?.translate(en) ?: en

@@ -109,6 +109,19 @@ static bool IsPrimitivePolygonal(const RegisterFile& regs) {
       regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type);
 }
 
+// Rectangle lists are not clipped, whatever PA_CL_CLIP_CNTL says: neither to
+// the near and far planes nor to the user clip planes.
+inline bool IsZClipped(const RegisterFile& regs) {
+  return !regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable &&
+         regs.Get<reg::VGT_DRAW_INITIATOR>().prim_type !=
+             xenos::PrimitiveType::kRectangleList;
+}
+
+// The UCP_ENA_# bits of the user clip planes that apply to the draw.
+inline uint32_t GetUserClipPlanes(const RegisterFile& regs) {
+  return IsZClipped(regs) ? regs.Get<reg::PA_CL_CLIP_CNTL>().ucp_ena : 0;
+}
+
 // Whether with the current state, any samples to rasterize (for any reason, not
 // only to write something to a render target, but also to do sample counting or
 // pixel shader memexport) can be generated. Finally dropping draw calls can
@@ -125,6 +138,10 @@ extern const int8_t kD3D10StandardSamplePositions2x[2][2];
 extern const int8_t kD3D10StandardSamplePositions4x[4][2];
 
 reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const RegisterFile& regs);
+
+// Whether the enabled stencil test always passes and writes nothing.
+bool IsStencilInert(const RegisterFile& regs,
+                    reg::RB_DEPTHCONTROL depth_control);
 
 // Direct3D 9 and Xenos constant polygon offset is an absolute floating-point
 // value.
@@ -324,6 +341,7 @@ struct GetViewportInfoArgs {
           // and a cached viewport has to match it. 3 bits fit max 7 scale.
           uint32_t draw_resolution_scale_x : 3;
           uint32_t draw_resolution_scale_y : 3;
+          uint32_t z_unclipped : 1;
         };
         uint32_t packed_portions;
       };
@@ -388,6 +406,7 @@ struct GetViewportInfoArgs {
 
   void SetupRegisterValues(const RegisterFile& regs) {
     pa_cl_clip_cntl = regs.Get<reg::PA_CL_CLIP_CNTL>();
+    z_unclipped = !pa_cl_clip_cntl.clip_disable && !IsZClipped(regs);
     pa_cl_vte_cntl = regs.Get<reg::PA_CL_VTE_CNTL>();
     pa_su_sc_mode_cntl = regs.Get<reg::PA_SU_SC_MODE_CNTL>();
     pa_su_vtx_cntl = regs.Get<reg::PA_SU_VTX_CNTL>();
@@ -510,8 +529,12 @@ struct MemExportRange {
 
 // Gathers memory ranges involved in memexports in the shader with the float
 // constants from the registers, adding them to ranges_out.
+// is_r0_x_vertex_index is for a vertex shader the host starts with r0.x = the
+// vertex index. A stream is then narrowed to the elements the draw can write if
+// the shader calculates the export indices from what's known for the draw.
 void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
-                        std::vector<MemExportRange>& ranges_out);
+                        std::vector<MemExportRange>& ranges_out,
+                        bool is_r0_x_vertex_index = false);
 
 // To avoid passing values that the shader won't understand (even though
 // Direct3D 9 shouldn't pass them anyway).

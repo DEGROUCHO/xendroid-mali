@@ -132,8 +132,11 @@ dword_result_t xeXexLoadImage(
       *hmodule_ptr = hmodule;
       return X_STATUS_OBJECT_NAME_COLLISION;
     } else {
-      // Existing module found.
+      // Existing module found: one more load to unload.
       hmodule = module->hmodule_ptr();
+      auto ldr_data =
+          kernel_memory()->TranslateVirtual<X_LDR_DATA_TABLE_ENTRY*>(hmodule);
+      ldr_data->load_count++;
       result = X_STATUS_SUCCESS;
     }
   } else {
@@ -154,18 +157,11 @@ dword_result_t xeXexLoadImage(
     if (user_module) {
       kernel_state()->FinishLoadingUserModule(user_module);
       // Give up object ownership, this reference will be released by the last
-      // XexUnloadImage call
+      // XexUnloadImage call. A new module starts with a load count of 1.
       auto user_module_raw = user_module.release();
       hmodule = user_module_raw->hmodule_ptr();
       result = X_STATUS_SUCCESS;
     }
-  }
-
-  // Increment the module's load count.
-  if (hmodule) {
-    auto ldr_data =
-        kernel_memory()->TranslateVirtual<X_LDR_DATA_TABLE_ENTRY*>(hmodule);
-    ldr_data->load_count++;
   }
 
   *hmodule_ptr = hmodule;
@@ -368,6 +364,18 @@ dword_result_t XexLoadImageHeaders_entry(pointer_t<X_ANSI_STRING> path,
   return result_status;
 }
 DECLARE_XBOXKRNL_EXPORT1(XexLoadImageHeaders, kModules, kImplemented);
+
+dword_result_t XexPcToFileHeader_entry(dword_t pc, lpdword_t ldr_data_ptr) {
+  auto module = kernel_state()->GetUserModuleForAddress(pc);
+  if (!module) {
+    return 0;
+  }
+  if (ldr_data_ptr) {
+    *ldr_data_ptr = module->hmodule_ptr();
+  }
+  return module->xex_module()->base_address();
+}
+DECLARE_XBOXKRNL_EXPORT1(XexPcToFileHeader, kModules, kImplemented);
 
 }  // namespace xboxkrnl
 }  // namespace kernel

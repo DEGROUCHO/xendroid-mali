@@ -1,5 +1,11 @@
 package xendroid.compose.ui.library
 
+import androidx.compose.material.icons.filled.Favorite
+import xendroid.compose.ui.about.DonateNote
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.BackHandler
+import android.os.SystemClock
+import xendroid.compose.ui.about.openDonatePage
 import xendroid.compose.data.GameLibraryRepository
 import xendroid.compose.l10n
 
@@ -60,13 +66,10 @@ import xendroid.compose.data.GameFormat
 import xendroid.compose.ui.compress.GameCompressViewModel
 import xendroid.compose.ui.compress.GameCompressViewModel.CompressState
 import xendroid.compose.ui.userdata.openUserData
-import xendroid.compose.updater.CooldownDialog
-import xendroid.compose.updater.getRemainingCooldown
 import xendroid.compose.updater.LatestVersionDialog
 import xendroid.compose.updater.UpdateDialog
 import xendroid.compose.updater.UpdateResult
 import xendroid.compose.updater.checkForUpdates
-import xendroid.compose.updater.shouldCheckForUpdates
 import xendroid.compose.updater.saveLastCheck
 
 
@@ -109,14 +112,15 @@ fun GameLibraryScreen(
     LaunchedEffect(viewModel) { viewModel.loadProfile() }
 
     var showBrowser by remember { mutableStateOf(false) }
-    var searching by remember { mutableStateOf(false) }
+    // Kept while another screen (settings, patches...) is open on top.
+    var searching by rememberSaveable { mutableStateOf(false) }
     // The game launched last, offered as a one-tap "continue" banner above the grid.
     val uiPrefs = remember { context.getSharedPreferences("library_ui", Context.MODE_PRIVATE) }
     var lastPlayedId by remember { mutableStateOf(uiPrefs.getString("last_played", null)) }
     var recentFirst by remember { mutableStateOf(uiPrefs.getBoolean("recent_first", false)) }
     // NXE-style dashboard is the face of the library; the classic grid is one tap away.
     var dashboardView by remember { mutableStateOf(LibraryStyle.isDashboard(context)) }
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     fun recordLaunch(game: Game) {
         uiPrefs.edit().putString("last_played", game.stableId)
             .putLong("played_${game.stableId}", System.currentTimeMillis()).apply()
@@ -126,9 +130,13 @@ fun GameLibraryScreen(
         recentFirst = !recentFirst
         uiPrefs.edit().putBoolean("recent_first", recentFirst).apply()
     }
-    // One launch path for the grid cell, the continue banner and the dashboard.
+    // One launch path for the grid cell, the continue banner and the dashboard. The checks
+    // before the launch take a moment on a big disc: a second tap meanwhile, or before the
+    // game covers the screen, must not start it twice.
+    val launchGuard = remember { LaunchGuard() }
     val launchFromLibrary: (Game) -> Unit = { game ->
-        scope.launch {
+        if (launchGuard.tryStart(SystemClock.elapsedRealtime())) scope.launch {
+            try {
             // A mandatory-install disc is still bootable, so this asks
             // rather than diverting the launch on its own.
             val pending = viewModel.uninstalledDiscContent(game)
@@ -141,14 +149,21 @@ fun GameLibraryScreen(
                 recordLaunch(game)
                 launchGame(context, viewModel, game)
             }
+            } finally {
+                launchGuard.finish(SystemClock.elapsedRealtime())
+            }
         }
     }
     var allFilesGranted by remember { mutableStateOf(AllFilesAccess.isGranted()) }
     // Not-yet-granted sends the user to Settings; the grant returns no result, so it is
-    // observed on the next ON_START.
+    // observed on the next ON_START, which then goes on to the folder choice.
+    var awaitingAccess by rememberSaveable { mutableStateOf(false) }
     val startRealPathMode: () -> Unit = {
         if (AllFilesAccess.isGranted()) showBrowser = true
-        else AllFilesAccess.requestAccess(context)
+        else {
+            awaitingAccess = true
+            AllFilesAccess.requestAccess(context)
+        }
     }
 
     // Re-scan on return to foreground to pick up games added while backgrounded. The
@@ -159,6 +174,10 @@ fun GameLibraryScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
                 allFilesGranted = AllFilesAccess.isGranted()
+                if (awaitingAccess) {
+                    awaitingAccess = false
+                    if (allFilesGranted) showBrowser = true
+                }
                 if (firstStart) firstStart = false else viewModel.refresh()
             }
         }
@@ -175,6 +194,11 @@ fun GameLibraryScreen(
             onCancel = { showBrowser = false },
         )
         return
+    }
+
+    BackHandler(enabled = searching) {
+        query = ""
+        searching = false
     }
 
     NxeSurface(enabled = dashboardView) {
@@ -244,7 +268,11 @@ fun GameLibraryScreen(
                         .background(Color.White.copy(alpha = 0.12f))
                         .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                     else Modifier
-                    // The dashboard keeps three discs; its way back to the grid is in the menu.
+                    if (!searching) IconButton(onClick = { openDonatePage(context) }, modifier = actionMod) {
+                        Icon(Icons.Default.Favorite, contentDescription = l10n("Donate on Ko-fi", "Dona su Ko-fi"),
+                            tint = Color(0xFFFF5C8A))
+                    }
+                    // On the dashboard the way back to the grid is in the menu.
                     if (!dashboardView) IconButton(onClick = {
                         dashboardView = true
                         LibraryStyle.setDashboard(context, true)
@@ -308,6 +336,12 @@ fun GameLibraryScreen(
                                 menuOpen = false
                                 openUserData(context)
                             },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(l10n("Support the project ❤", "Sostieni il progetto ❤"))
+                            },
+                            onClick = { menuOpen = false; openDonatePage(context) },
                         )
                         DropdownMenuItem(
                             text = { Text(l10n("About", "Informazioni")) },
@@ -450,12 +484,6 @@ fun GameLibraryScreen(
             )
         }
 
-        is UpdateResult.Cooldown -> {
-            CooldownDialog(
-                remainingMillis = result.remainingMillis,
-                onDismiss = { updateResult = null }
-            )
-        }
 
         null -> {}
     }
@@ -734,7 +762,7 @@ fun GameLibraryScreen(
         is CompressState.Done -> AlertDialog(
             onDismissRequest = { compressVm.dismiss(); viewModel.refresh() },
             title = { Text(l10n("Done", "Fatto")) },
-            text = { Text(s.message) },
+            text = { Column { Text(s.message); DonateNote() } },
             confirmButton = {
                 TextButton(onClick = { compressVm.dismiss(); viewModel.refresh() }) { Text("OK") }
             },
@@ -787,7 +815,7 @@ private fun GameCell(
     val context = LocalContext.current
     // Once per cell: the File.exists() stat must not run on every recomposition while
     // scrolling.
-    val iconModel = remember(game.stableId) { viewModel.iconFileOrFallback(game) }
+    val iconModel = remember(game.stableId, game.iconCacheName) { viewModel.iconFileOrFallback(game) }
     Box(
         Modifier
             .fillMaxWidth()
@@ -869,7 +897,7 @@ private fun GameCell(
 @Composable
 private fun ContinueBanner(game: Game, viewModel: GameLibraryViewModel, onLaunch: (Game) -> Unit) {
     val context = LocalContext.current
-    val iconModel = remember(game.stableId) { viewModel.iconFileOrFallback(game) }
+    val iconModel = remember(game.stableId, game.iconCacheName) { viewModel.iconFileOrFallback(game) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -963,18 +991,15 @@ fun checkForUpdatesClicked(
     onResult: (UpdateResult) -> Unit
 ) {
     scope.launch {
-        if (!shouldCheckForUpdates(context)) {
-            Log.d("Updater", "Skipping update check")
-            onResult(UpdateResult.Cooldown(getRemainingCooldown(context)))
-            return@launch
-        }
-
         try {
             val result = checkForUpdates()
             saveLastCheck(context)
             onResult(result)
         } catch (e: Exception) {
             Log.e("Updater", "Failed to check updates", e)
+            Toast.makeText(context,
+                l10n("Could not check for updates. Check the connection.", "Impossibile cercare aggiornamenti. Controlla la connessione."),
+                Toast.LENGTH_LONG).show()
         }
     }
 }

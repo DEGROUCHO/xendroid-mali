@@ -1189,36 +1189,35 @@ dword_result_t XamUserIsGuest_entry(dword_t user_index) {
 DECLARE_XAM_EXPORT1(XamUserIsGuest, kUserProfiles, kStub);
 
 dword_result_t XamUserCreateStatsEnumerator_entry(
-    dword_t title_id, dword_t user_index, dword_t count, dword_t flags,
-    dword_t size, pointer_t<X_STATS_DETAILS> stats_ptr,
+    dword_t title_id, dword_t type, qword_t pivot, dword_t num_rows,
+    dword_t num_specs,
+    pointer_t<XUserStatsEnumerator::XUSER_STATS_SPEC> specs_ptr,
     lpdword_t buffer_size_ptr, lpdword_t handle_ptr) {
-  if (!count || !buffer_size_ptr || !handle_ptr || !stats_ptr) {
+  if (!num_specs || !specs_ptr || !num_rows || num_rows > 100 ||
+      !buffer_size_ptr || !handle_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
 
-  if (user_index >= XUserMaxUserCount) {
-    return X_ERROR_INVALID_PARAMETER;
+  // The buffer has room for every requested row: 0x30 bytes per row and 0x1C
+  // per column.
+  const XUserStatsEnumerator::XUSER_STATS_SPEC* specs = specs_ptr;
+  std::vector<uint32_t> view_ids;
+  uint32_t buffer_size = sizeof(XUserStatsEnumerator::XUSER_STATS_READ_RESULTS);
+  for (uint32_t i = 0; i < num_specs; ++i) {
+    view_ids.push_back(specs[i].ViewId);
+    buffer_size += sizeof(XUserStatsEnumerator::XUSER_STATS_VIEW) +
+                   num_rows * (0x30 + specs[i].NumColumnIds * 0x1C);
   }
 
-  if (!flags || flags > 0x64) {
-    return X_ERROR_INVALID_PARAMETER;
-  }
-
-  if (!size) {
-    return X_ERROR_INVALID_PARAMETER;
-  }
-
-  if (buffer_size_ptr) {
-    *buffer_size_ptr = 0;  // sizeof(X_STATS_DETAILS) * stats_ptr->stats_amount;
-  }
-
-  auto e = object_ref<XUserStatsEnumerator>(
-      new XUserStatsEnumerator(kernel_state(), 0));
-  const X_STATUS result = e->Initialize(user_index, 0xFB, 0xB0023, 0xB0024, 0);
+  auto e = object_ref<XUserStatsEnumerator>(new XUserStatsEnumerator(
+      kernel_state(), num_rows, std::move(view_ids), buffer_size));
+  const X_STATUS result =
+      e->Initialize(XUserIndexNone, 0xFB, 0xB0023, 0xB0024, 0);
   if (XFAILED(result)) {
     return result;
   }
 
+  *buffer_size_ptr = buffer_size;
   *handle_ptr = e->handle();
   return X_ERROR_SUCCESS;
 }
@@ -1363,6 +1362,81 @@ dword_result_t XamUserLogonEx_entry(pointer_t<X_PROFILEENUMRESULT> profile_ptr,
   }
 }
 DECLARE_XAM_EXPORT1(XamUserLogonEx, kUserProfiles, kSketchy);
+
+static std::mutex last_active_user_data_mutex_;
+static bool last_active_user_data_valid_ = false;
+static uint64_t last_active_user_data_ = 0;
+
+dword_result_t XamGetLastActiveUserData_entry(lpqword_t data_ptr) {
+  std::lock_guard<std::mutex> lock(last_active_user_data_mutex_);
+  if (!data_ptr || !last_active_user_data_valid_) {
+    return 0;
+  }
+  *data_ptr = last_active_user_data_;
+  last_active_user_data_valid_ = false;
+  return 1;
+}
+DECLARE_XAM_EXPORT1(XamGetLastActiveUserData, kUserProfiles, kImplemented);
+
+dword_result_t XamSetLastActiveUserData_entry(lpqword_t data_ptr) {
+  std::lock_guard<std::mutex> lock(last_active_user_data_mutex_);
+  if (data_ptr) {
+    last_active_user_data_valid_ = true;
+    last_active_user_data_ = *data_ptr;
+  } else {
+    last_active_user_data_valid_ = false;
+  }
+  return 1;
+}
+DECLARE_XAM_EXPORT1(XamSetLastActiveUserData, kUserProfiles, kImplemented);
+
+dword_result_t XamUserFlushLogonQueue_entry(
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedDeferredEx(
+        [](uint32_t& extended_error, uint32_t& length) -> X_RESULT {
+          extended_error = 0;
+          length = 0;
+          return X_ERROR_SUCCESS;
+        },
+        overlapped_ptr.guest_address());
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamUserFlushLogonQueue, kUserProfiles, kImplemented);
+
+void XamFreeToken_entry(dword_t token_ptr) {
+  if (token_ptr) {
+    kernel_state()->memory()->SystemHeapFree(token_ptr);
+  }
+}
+DECLARE_XAM_EXPORT1(XamFreeToken, kUserProfiles, kImplemented);
+
+// Tokens come from XAuth, which doesn't start without a Live service.
+dword_result_t XamGetToken_entry(dword_t user_index, lpvoid_t applies_to_ptr,
+                                 dword_t applies_to_length, lpdword_t token_ptr,
+                                 pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  if ((user_index > XUserMaxUserCount && user_index != XUserIndexAny) ||
+      !token_ptr || !applies_to_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  *token_ptr = 0;
+  return X_ERROR_NOT_READY;
+}
+DECLARE_XAM_EXPORT1(XamGetToken, kUserProfiles, kStub);
+
+// Cloud saves need a Live service.
+dword_result_t XamNetworkStorageHasUserEnabledStorage_entry(
+    dword_t user_index) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamNetworkStorageHasUserEnabledStorage, kUserProfiles,
+                    kStub);
+
+dword_result_t XamNetworkStorageUserHasPrivilege_entry(dword_t user_index) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamNetworkStorageUserHasPrivilege, kUserProfiles, kStub);
 
 }  // namespace xam
 }  // namespace kernel

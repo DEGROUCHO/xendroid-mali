@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- First frame of ui/theme/Opening.kt: the ring of light still off. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="288dp" android:height="288dp" android:viewportWidth="1000" android:viewportHeight="1000">
+    <path android:pathData="M243.4,482.8A257.1,257.1 0 0,1 482.8,243.4" android:strokeColor="#38BEEBB9" android:strokeWidth="39.6"/>
+    <path android:pathData="M517.2,243.4A257.1,257.1 0 0,1 756.6,482.8" android:strokeColor="#38BEEBB9" android:strokeWidth="39.6"/>
+    <path android:pathData="M756.6,517.2A257.1,257.1 0 0,1 517.2,756.6" android:strokeColor="#38BEEBB9" android:strokeWidth="39.6"/>
+    <path android:pathData="M482.8,756.6A257.1,257.1 0 0,1 243.4,517.2" android:strokeColor="#38BEEBB9" android:strokeWidth="39.6"/>
+    <path android:pathData="M500.0,455.0L565.5,348.6L651.4,348.6L500.0,500.0Z" android:fillColor="#FFFAFDFA"/>
+    <path android:pathData="M500.0,500.0L651.4,348.6L651.4,434.5L545.0,500.0Z" android:fillColor="#FFC4D6C2"/>
+    <path android:pathData="M500.0,455.0L434.5,348.6L348.6,348.6L500.0,500.0Z" android:fillColor="#FFFAFDFA"/>
+    <path android:pathData="M500.0,500.0L348.6,348.6L348.6,434.5L455.0,500.0Z" android:fillColor="#FFC4D6C2"/>
+    <path android:pathData="M500.0,500.0L651.4,651.4L651.4,565.5L545.0,500.0Z" android:fillColor="#FFE9F2E7"/>
+    <path android:pathData="M500.0,545.0L565.5,651.4L651.4,651.4L500.0,500.0Z" android:fillColor="#FFAFC4AE"/>
+    <path android:pathData="M500.0,500.0L348.6,651.4L348.6,565.5L455.0,500.0Z" android:fillColor="#FFE9F2E7"/>
+    <path android:pathData="M500.0,545.0L434.5,651.4L348.6,651.4L500.0,500.0Z" android:fillColor="#FFAFC4AE"/>
+</vector>

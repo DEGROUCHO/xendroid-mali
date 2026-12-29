@@ -210,7 +210,10 @@ void DeferredCommandBuffer::Append(const DeferredCommandBuffer& commands) {
               commands.command_stream_size_ * sizeof(uintmax_t));
   command_stream_size_ = end;
   for (size_t i = 0; i < kCommandCountSlots; ++i) {
-    command_counts_[i] += commands.command_counts_[i];
+    // The source's counts are cumulative: add only what it recorded since.
+    command_counts_[i] +=
+        commands.command_counts_[i] - commands.appended_command_counts_[i];
+    commands.appended_command_counts_[i] = commands.command_counts_[i];
   }
 }
 

@@ -31,10 +31,11 @@
 
 DEFINE_bool(
     vulkan_mali_dynamic_rendering_erratum_ignore, false,
-    "Diagnostic: use dynamic rendering on Arm Mali drivers older than r52 too "
-    "(normally render passes are used there because of the driver's dynamic "
-    "rendering errata). Lets the dynamic rendering path, which other drivers "
-    "take, be exercised on such a device; expect the errata's artifacts.",
+    "Diagnostic: use dynamic rendering on Mali GPUs too (normally render "
+    "passes are used there: drivers older than r52 have dynamic rendering "
+    "errata, and newer ones take the same path so that all Mali GPUs draw the "
+    "same way). Lets the dynamic rendering path, which other drivers take, be "
+    "exercised on a Mali device.",
     "Vulkan");
 
 DEFINE_string(
@@ -1195,8 +1196,6 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       unsigned r = 0, p = 0;
       for (const char* s = mali_info; *s; ++s) {
         if (*s == 'r' && std::sscanf(s, "r%up%u", &r, &p) == 2) {
-          mali_dynamic_rendering_erratum =
-              r < 52 && !cvars::vulkan_mali_dynamic_rendering_erratum_ignore;
           device->properties_.maliDriverRelease = r;
           device->properties_.maliDriverPatch = p;
           break;
@@ -1211,9 +1210,19 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         XELOGI("Mali r{}p{}: compatibility rendering on (black image otherwise)",
                r, p);
       }
+    }
+    // Every Mali driver, with the errata or not, and Mesa's: render passes are
+    // the path the renderer is developed and verified with on Mali.
+    if (properties_1_2_KHR_driver_properties.driverID ==
+            VK_DRIVER_ID_ARM_PROPRIETARY ||
+        properties_1_2_KHR_driver_properties.driverID ==
+            VK_DRIVER_ID_MESA_PANVK) {
+      mali_dynamic_rendering_erratum =
+          !cvars::vulkan_mali_dynamic_rendering_erratum_ignore;
       if (mali_dynamic_rendering_erratum) {
         XELOGI("Mali r{}p{}: using render passes instead of dynamic rendering",
-               r, p);
+               device->properties_.maliDriverRelease,
+               device->properties_.maliDriverPatch);
       }
     }
     XELOGI("* conformanceVersion: {}.{}.{}.{}",
@@ -1253,6 +1262,25 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   XE_UI_VULKAN_LIMIT(minUniformBufferOffsetAlignment)
   XE_UI_VULKAN_LIMIT(maxUniformBufferRange)
   XE_UI_VULKAN_LIMIT(maxDrawIndirectCount)
+  if (device->properties_.driverID == VK_DRIVER_ID_ARM_PROPRIETARY) {
+    Properties& mali = device->properties_;
+    mali.maliJobManager |= mali.maxDrawIndirectCount <= 1;
+    // Arm erratum 3809538, fixed in r44p1: some dynamic states are not applied
+    // after a pipeline change. An unparsed version is treated as old.
+    mali.maliLosesDynamicState =
+        mali.maliDriverRelease * 100 + mali.maliDriverPatch < 4401;
+    // Known on Mali-G57 (up to r54p1) and G78 (r38p0), both Job Manager.
+    mali.maliDiscardKeepsStencil = mali.maliJobManager;
+    // Appeared in r31 or r32, fixed in r40.
+    mali.maliConstantVaryingBug =
+        mali.maliDriverRelease >= 31 && mali.maliDriverRelease < 40;
+    XELOGI(
+        "Mali r{}p{} ({}) workarounds: dynamic state after pipeline change {}, "
+        "stencil of discarded pixels {}, constant vertex outputs {}",
+        mali.maliDriverRelease, mali.maliDriverPatch,
+        mali.maliJobManager ? "Job Manager" : "CSF", mali.maliLosesDynamicState,
+        mali.maliDiscardKeepsStencil, mali.maliConstantVaryingBug);
+  }
   XE_UI_VULKAN_LIMIT(maxDescriptorSetUniformBuffersDynamic)
   XE_UI_VULKAN_LIMIT(minStorageBufferOffsetAlignment)
   XE_UI_VULKAN_LIMIT(maxFramebufferWidth)
@@ -1274,6 +1302,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (with_gpu_emulation) {
     XE_UI_VULKAN_FEATURE(robustBufferAccess)
     XE_UI_VULKAN_FEATURE(fullDrawIndexUint32)
+    // Guest 32-bit indices keep other data in the upper 8 bits. Mali drivers
+    // before r49 may lose the device on such large values even though they
+    // report support: let the vertex shader load and mask the indices.
+    if (device->properties_.fullDrawIndexUint32 &&
+        device->properties_.maliDriverRelease &&
+        device->properties_.maliDriverRelease < 49) {
+      device->properties_.fullDrawIndexUint32 = false;
+      XELOGI("Mali r{}p{}: 32-bit indices are loaded by the vertex shader",
+             device->properties_.maliDriverRelease,
+             device->properties_.maliDriverPatch);
+    }
     XE_UI_VULKAN_FEATURE(multiDrawIndirect)
     XE_UI_VULKAN_FEATURE(drawIndirectFirstInstance)
     XELOGI(

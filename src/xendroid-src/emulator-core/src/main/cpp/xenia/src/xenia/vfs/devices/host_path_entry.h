@@ -40,6 +40,7 @@ class HostPathEntry : public Entry {
                                            size_t offset,
                                            size_t length) override;
   void update() override;
+  bool is_empty_folder() const override;
   bool has_open_files() const override;
   void RetainFile() override { open_files_.fetch_add(1); }
   void ReleaseFile() override;
@@ -51,12 +52,13 @@ class HostPathEntry : public Entry {
 
  private:
   friend class HostPathDevice;
+  friend class HostPathFile;
 
   std::unique_ptr<Entry> CreateEntryInternal(const std::string_view name,
                                              uint32_t attributes) override;
   bool DeleteEntryInternal(Entry* entry) override;
-  void RenameEntryInternal(
-      const std::vector<std::string_view>& path_parts) override;
+  bool RenameEntryInternal(Entry* new_parent,
+                           const std::string_view name) override;
 
   std::filesystem::path host_path_;
   std::atomic<size_t> open_files_{0};

@@ -20,6 +20,8 @@
 namespace xe {
 namespace vfs {
 
+class Entry;
+
 enum class XexFormat {
   kUnknown,
   kXex1,
@@ -48,6 +50,9 @@ struct XexMetadata {
   uint8_t disc_number = 0;
   uint8_t disc_count = 0;
 
+  // From the security info: the media the executable may be started from.
+  uint32_t allowed_media_types = 0;
+
   // From XEX_HEADER_GAME_RATINGS
   struct {
     bool present = false;
@@ -59,11 +64,15 @@ struct XexMetadata {
     uint8_t oflc_nz = 0xFF;
   } ratings;
 
+  // True for an executable from a disc, whatever kind of package now holds it.
+  bool RunsFromDiscOnly() const;
+
   toml::table ToToml() const;
 };
 
 std::optional<XexMetadata> ExtractXexMetadata(
     const std::filesystem::path& path);
+std::optional<XexMetadata> ExtractXexMetadata(Entry* entry);
 std::optional<XexMetadata> ExtractXexMetadata(const uint8_t* data, size_t size);
 
 }  // namespace vfs

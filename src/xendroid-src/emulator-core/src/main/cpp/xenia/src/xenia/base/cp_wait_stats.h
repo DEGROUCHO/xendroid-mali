@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 
+#include "xenia/base/platform.h"
 #include "xenia/base/cvar.h"
 
 DECLARE_bool(log_cp_wait_stats);
@@ -52,6 +53,7 @@ class FenceSiteScope {
 };
 
 inline thread_local bool is_cp = false;
+XE_FIBER_TLS_ACCESS inline bool IsCp() { return is_cp; }
 inline thread_local unsigned presenter_depth = 0;
 inline thread_local uint64_t ns[kCount] = {};
 // Per-frame event counts for log_frame_spikes_ms (any thread may add).
@@ -80,7 +82,7 @@ inline void NoteHold(void* site, uint64_t held_ns) {
   if (held_ns < 50000) {
     return;
   }
-  const uintptr_t key = uintptr_t(site) | (is_cp ? 1 : 0);
+  const uintptr_t key = uintptr_t(site) | (IsCp() ? 1 : 0);
   const uint32_t hash = uint32_t((key >> 2) * 2654435761u);
   for (uint32_t i = 0; i < kHoldSiteCount; ++i) {
     HoldSite& entry = hold_sites[(hash + i) & (kHoldSiteCount - 1)];

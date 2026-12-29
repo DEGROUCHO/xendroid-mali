@@ -99,6 +99,13 @@ void SyscallHandler(PPCContext* ppc_context, void* arg0, void* arg1) {
   }
 }
 
+void RunBlockLoopHandler(PPCContext* ppc_context, void* arg0, void* arg1) {
+  // One that stops early for a preemption leaves the rest to the usual code,
+  // which has the safepoint.
+  RunBlockLoop(*reinterpret_cast<const BlockLoop*>(ppc_context->scratch),
+               ppc_context);
+}
+
 bool PPCFrontend::Initialize() {
   void* arg0 = reinterpret_cast<void*>(&xe::global_critical_region::mutex());
   void* arg1 = reinterpret_cast<void*>(&builtins_.global_lock_count);
@@ -108,6 +115,8 @@ bool PPCFrontend::Initialize() {
       processor_->DefineBuiltin("EnterGlobalLock", EnterGlobalLock, arg0, arg1);
   builtins_.leave_global_lock =
       processor_->DefineBuiltin("LeaveGlobalLock", LeaveGlobalLock, arg0, arg1);
+  builtins_.run_block_loop = processor_->DefineBuiltin(
+      "RunBlockLoop", RunBlockLoopHandler, nullptr, nullptr);
   builtins_.syscall_handler = processor_->DefineBuiltin(
       "SyscallHandler", SyscallHandler, nullptr, nullptr);
   return true;

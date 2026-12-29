@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <cerrno>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -192,10 +193,29 @@ FiberStack AllocFiberStack(size_t size) {
     record.guard = reinterpret_cast<uintptr_t>(guard);
   }
 #else
-  s.base = mmap(nullptr, s.total, PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (s.base == MAP_FAILED) {
-    xe::FatalError("Failed to map fiber stack");
+  // When the address space is tight, retry with halved stacks down to a floor
+  // instead of ending the process. Pages are committed when touched, so a
+  // reservation costs nothing until a thread uses it.
+  constexpr size_t kMinFiberStackBytes = size_t(1) << 20;
+  int map_flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_NORESERVE
+  map_flags |= MAP_NORESERVE;
+#endif
+  for (;;) {
+    s.total = (pages + 1) * page;
+    s.base = mmap(nullptr, s.total, PROT_READ | PROT_WRITE, map_flags, -1, 0);
+    if (s.base != MAP_FAILED) {
+      break;
+    }
+    const int error = errno;
+    if (error != ENOMEM || (pages / 2) * page < kMinFiberStackBytes) {
+      XELOGE("Failed to map a {} KiB fiber stack (errno {})", s.total >> 10,
+             error);
+      return FiberStack{};
+    }
+    XELOGW("A fiber stack of {} KiB did not fit, retrying with half",
+           s.total >> 10);
+    pages /= 2;
   }
   mprotect(s.base, page, PROT_NONE);
   record.guard = reinterpret_cast<uintptr_t>(s.base);
@@ -240,10 +260,16 @@ class FcontextFiber : public Fiber {
   FcontextFiber(size_t stack_size, std::function<void()> start_routine)
       : entry_(std::move(start_routine)) {
     stack_ = AllocFiberStack(stack_size);
+    if (!stack_.base) {
+      return;
+    }
     fctx_ = make_fcontext(stack_.high, stack_.usable,
                           &FcontextFiber::EntryTrampoline);
     owns_stack_ = true;
   }
+
+  // False when the stack could not be mapped; the fiber is unusable.
+  bool valid() const { return stack_.base != nullptr; }
 
   // Adopted fiber: wraps the calling thread's existing stack. Its context is
   // captured the first time something switches away from it.
@@ -275,7 +301,7 @@ class FcontextFiber : public Fiber {
     }
   }
 
-  void SwitchTo() override {
+  XE_FIBER_TLS_ACCESS void SwitchTo() override {
     auto* prev = static_cast<FcontextFiber*>(current_fiber_);
     // SwitchTo requires the host thread to have a current fiber (established by
     // CreateFromThread or a prior switch).
@@ -341,8 +367,12 @@ class FcontextFiber : public Fiber {
 
 std::unique_ptr<Fiber> Fiber::Create(CreationParameters params,
                                      std::function<void()> start_routine) {
-  return std::make_unique<FcontextFiber>(params.stack_size,
-                                         std::move(start_routine));
+  auto fiber = std::make_unique<FcontextFiber>(params.stack_size,
+                                               std::move(start_routine));
+  if (!fiber->valid()) {
+    return nullptr;
+  }
+  return fiber;
 }
 
 std::unique_ptr<Fiber> Fiber::CreateFromThread() {
@@ -351,7 +381,7 @@ std::unique_ptr<Fiber> Fiber::CreateFromThread() {
   return fiber;
 }
 
-Fiber* Fiber::GetCurrentFiber() { return current_fiber_; }
+XE_FIBER_TLS_ACCESS Fiber* Fiber::GetCurrentFiber() { return current_fiber_; }
 
 bool Fiber::IsStackOverflowFault(const void* address) {
   auto addr = reinterpret_cast<uintptr_t>(address);

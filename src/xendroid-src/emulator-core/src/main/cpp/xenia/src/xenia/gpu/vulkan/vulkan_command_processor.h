@@ -192,6 +192,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   void PollCompletedSubmission() override;
   void ServiceMemoryRequests() override;
+  bool AreMemoryRequestsAwaiting() const override;
   bool HasMemoryProviders() const override;
   uint64_t depth_materialization_epoch_ = 0;
 
@@ -224,6 +225,13 @@ class VulkanCommandProcessor final : public CommandProcessor {
                : nullptr;
   }
   bool in_render_pass() const { return in_render_pass_; }
+  // A strip's resolve can't be served from its screen rows.
+  // Called for each strip resolve that failed; turns the merge off if they
+  // keep failing.
+  void DisableUntiling(uint32_t row_offset);
+  // Submits what is recorded if it holds enough draws and the host GPU is about
+  // to run out of queued work (vulkan_starved_submission_draws).
+  void EndSubmissionIfGpuStarved();
   // Source stages of the barrier before a pass head or the hoisted uploads
   // (see vulkan_pass_head_overlap).
   VkPipelineStageFlags GetPassHeadSourceStages() const;
@@ -429,6 +437,13 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool IssueDrawImpl(xenos::PrimitiveType prim_type, uint32_t index_count,
                      IndexBufferInfo* index_buffer_info,
                      bool major_mode_explicit);
+  template <bool census>
+  bool IssueDrawOnce(xenos::PrimitiveType prim_type, uint32_t index_count,
+                     IndexBufferInfo* index_buffer_info,
+                     bool major_mode_explicit);
+  // Set by IssueDrawOnce when it has waited for the shaders of a draw that has
+  // to be done again with them.
+  bool redo_draw_ = false;
   bool IssueDraw(xenos::PrimitiveType prim_type, uint32_t index_count,
                  IndexBufferInfo* index_buffer_info,
                  bool major_mode_explicit) override;
@@ -535,6 +550,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
     bool vulkan_memexport_compute_barrier = {};
     bool vulkan_memexport_vs_compute = {};
     int32_t vulkan_mid_frame_submission_draws = {};
+    uint32_t starved_submission_draws = UINT32_MAX;
     bool vulkan_placeholder_pipelines = {};
     bool vulkan_relax_unused_attachment_ops = {};
     bool vulkan_render_area_draw_bound = {};
@@ -584,9 +600,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
     uint32_t slot;
   } vertex_input_ranges_[96];
   const VulkanShader* vertex_input_shader_ = nullptr;
+  const VulkanShader* vertex_input_pixel_shader_ = nullptr;
   uint64_t vertex_input_fetch_generation_ = 0;
   uint32_t vertex_input_count_ = 0;
-  bool UpdateVertexInputRanges(const VulkanShader& shader);
+  bool UpdateVertexInputRanges(const VulkanShader& shader,
+                               const VulkanShader* pixel_shader);
   bool draw_dynamic_state_dirty_ = true;
   bool draw_system_state_dirty_ = true;
   void BindDrawPipeline(VulkanPipelineCache::Pipeline* pipeline,
@@ -876,6 +894,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   void StreamEncodeAwaitIdle();
   void StreamEncodeThreadMain();
   void StreamEncodeShutdown();
+  uint64_t UpdateAndGetCompletedSubmission() {
+    return completion_timeline_.UpdateAndGetCompletedSubmission();
+  }
   bool AwaitSubmissionAndUpdateCompleted(uint64_t submission) {
     if (!heartbeat_) {
       return completion_timeline_.AwaitSubmissionAndUpdateCompleted(submission);
@@ -1095,6 +1116,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
     uint64_t vertices = 0;
     uint64_t render_pass_begins = 0;
     uint64_t primary_buffer_splits = 0;
+    uint64_t starved_submissions = 0;
     uint64_t rb_uma_direct = 0;
     uint64_t rb_uma_first_use = 0;
     uint64_t rb_uma_cpu_owned_skips = 0;
@@ -1132,6 +1154,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Draws recorded into the currently open submission, for
   // vulkan_mid_frame_submission_draws.
   uint32_t draws_since_submission_ = 0;
+  uint32_t starved_submissions_in_frame_ = 0;
+  uint64_t guest_fps_starved_submissions_ = 0;
   VkBuffer frame_timestamp_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory frame_timestamp_buffer_memory_ = VK_NULL_HANDLE;
   VkDeviceSize frame_timestamp_buffer_size_ = 0;
@@ -1253,6 +1277,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Guest frame index, since some transient resources can be reused across
   // submissions. Values updated in the beginning of a frame.
   uint64_t frame_current_ = 1;
+  // Consecutive frames with a strip resolve that failed (DisableUntiling).
+  uint32_t untile_failed_frames_ = 0;
+  uint64_t untile_failed_last_frame_ = 0;
   uint64_t frame_completed_ = 0;
   // Submission indices of frames that have already been submitted.
   uint64_t closed_frame_submissions_[kMaxFramesInFlight] = {};

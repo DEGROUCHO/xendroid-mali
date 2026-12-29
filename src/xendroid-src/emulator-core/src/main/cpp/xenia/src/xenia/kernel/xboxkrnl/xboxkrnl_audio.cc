@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <mutex>
+
 #include "xenia/apu/audio_system.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
@@ -76,29 +78,66 @@ dword_result_t XAudioQueryDriverPerformance_entry(
 }
 DECLARE_XBOXKRNL_EXPORT1(XAudioQueryDriverPerformance, kAudio, kStub);
 
+namespace {
+// The title's audio library polls a mask of the categories changed since its
+// last call, then reads back the volumes it asks for.
+constexpr uint32_t kVoiceCategoryCount = 4;
+constexpr uint32_t kVoiceCategoryClientCount = 8;
+std::mutex voice_category_mutex;
+float voice_category_volumes[kVoiceCategoryCount] = {1.0f, 1.0f, 1.0f, 1.0f};
+uint32_t voice_category_change_masks[kVoiceCategoryClientCount] = {};
+}  // namespace
+
 dword_result_t XAudioGetVoiceCategoryVolumeChangeMask_entry(
     lpunknown_t driver_ptr, lpdword_t out_ptr) {
-  assert_true((driver_ptr.guest_address() & 0xFFFF0000) == 0x41550000);
-
+  // Some games spin threads on this.
   xe::threading::MaybeYield();
 
-  // Checking these bits to see if any voice volume changed.
-  // I think.
-  *out_ptr = 0;
+  uint32_t mask = 0;
+  const uint32_t client = driver_ptr.guest_address() & 0x0000FFFF;
+  if (client < kVoiceCategoryClientCount) {
+    std::lock_guard<std::mutex> lock(voice_category_mutex);
+    mask = voice_category_change_masks[client];
+    voice_category_change_masks[client] = 0;
+  }
+  *out_ptr = mask;
   return X_ERROR_SUCCESS;
 }
-DECLARE_XBOXKRNL_EXPORT2(XAudioGetVoiceCategoryVolumeChangeMask, kAudio, kStub,
-                         kHighFrequency);
+DECLARE_XBOXKRNL_EXPORT2(XAudioGetVoiceCategoryVolumeChangeMask, kAudio,
+                         kImplemented, kHighFrequency);
 
-dword_result_t XAudioGetVoiceCategoryVolume_entry(dword_t unk,
+dword_result_t XAudioGetVoiceCategoryVolume_entry(dword_t category,
                                                   lpfloat_t out_ptr) {
-  // Expects a floating point single. Volume %?
-  *out_ptr = 1.0f;
-
+  float volume = 1.0f;
+  if (category < kVoiceCategoryCount) {
+    std::lock_guard<std::mutex> lock(voice_category_mutex);
+    volume = voice_category_volumes[category];
+  }
+  *out_ptr = volume;
   return X_ERROR_SUCCESS;
 }
-DECLARE_XBOXKRNL_EXPORT2(XAudioGetVoiceCategoryVolume, kAudio, kStub,
+DECLARE_XBOXKRNL_EXPORT2(XAudioGetVoiceCategoryVolume, kAudio, kImplemented,
                          kHighFrequency);
+
+dword_result_t XAudioSetVoiceCategoryVolume_entry(dword_t category,
+                                                  double_t volume) {
+  if (category >= kVoiceCategoryCount) {
+    return X_E_INVALIDARG;
+  }
+  std::lock_guard<std::mutex> lock(voice_category_mutex);
+  voice_category_volumes[category] = static_cast<float>(volume);
+  for (uint32_t& mask : voice_category_change_masks) {
+    mask |= 1u << category;
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(XAudioSetVoiceCategoryVolume, kAudio, kImplemented);
+
+// The guest always mixes 5.1 frames, so the layout asked for doesn't matter.
+dword_result_t XAudioSetSpeakerConfig_entry(dword_t config) {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(XAudioSetSpeakerConfig, kAudio, kStub);
 
 dword_result_t XAudioEnableDucker_entry(dword_t unk) { return X_ERROR_SUCCESS; }
 DECLARE_XBOXKRNL_EXPORT1(XAudioEnableDucker, kAudio, kStub);

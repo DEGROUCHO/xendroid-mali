@@ -13,10 +13,10 @@ class SettingsSchemaTest {
 
     private val all = SettingsSchema.allSettings
 
-    // 131 Bool + 20 IntRange + 25 ListChoice + 2 Action = 178 (140 legacy entries + the 9
+    // 131 Bool + 20 IntRange + 26 ListChoice + 2 Action = 179 (140 legacy entries + the 9
     // emulator-wide GPU load / heat controls added on 2026-10-10 + thermal_governor,
     // framerate_limit_adaptive and the two spin-park times added on 2026-10-11, and
-    // vulkan_compatibility_rendering on 2026-11-02).
+    // vulkan_compatibility_rendering on 2026-11-02, present_aspect on 2026-11-14).
     // Display|host_present_from_non_ui_thread
     // is intentionally absent (forced true natively; not a valid user choice).
     @Test fun total_entry_count_is_178() {
@@ -29,9 +29,9 @@ class SettingsSchemaTest {
     }
 
     @Test fun counts_by_type_match_verified_inventory() {
-        assertEquals(131, all.count { it is Setting.Bool })
+        assertEquals(130, all.count { it is Setting.Bool })
         assertEquals(20, all.count { it is Setting.IntRange })
-        assertEquals(25, all.count { it is Setting.ListChoice })
+        assertEquals(26, all.count { it is Setting.ListChoice })
         assertEquals(2, all.count { it is Setting.Action })
     }
 

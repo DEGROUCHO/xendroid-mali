@@ -735,7 +735,29 @@ void VdSwap_entry(
   // work completes. Emit that store in ring order so D3D's identifier-gated
   // waits (ring-space reclamation) can make progress.
   uint32_t syscmd_id_address = vd_system_command_buffer_id_address_.load();
+  // The GPU writes through physical memory. The 0xE0000000 view is offset by a
+  // page from it, so masking the virtual address would hit the page before.
+  uint32_t syscmd_id_physical_address = UINT32_MAX;
   if (syscmd_id_address) {
+    // Titles pass either a physical address or one in a physical view.
+    const uint32_t physical_address =
+        syscmd_id_address < 0x20000000 ? syscmd_id_address
+        : syscmd_id_address >= 0xA0000000
+            ? kernel_memory()->GetPhysicalAddress(syscmd_id_address)
+            : UINT32_MAX;
+    if (physical_address < 0x20000000) {
+      syscmd_id_physical_address = physical_address;
+    } else {
+      static std::atomic<bool> warned{false};
+      if (!warned.exchange(true)) {
+        XELOGW(
+            "VdSwap: system command buffer identifier address {:08X} is not "
+            "in physical memory, not writing it",
+            syscmd_id_address);
+      }
+    }
+  }
+  if (syscmd_id_physical_address != UINT32_MAX) {
     // This swap submits the pending buffer: advance and write its identifier.
     uint32_t syscmd_identifier =
         vd_system_command_buffer_identifier_.fetch_add(1) + 1;
@@ -748,7 +770,7 @@ void VdSwap_entry(
           uint32_t(unk3.guest_address()), uint32_t(unk4.guest_address()));
     }
     dwords[offset++] = xenos::MakePacketType3(xenos::PM4_MEM_WRITE, 2);
-    dwords[offset++] = (syscmd_id_address & 0x1FFFFFFF) |
+    dwords[offset++] = (syscmd_id_physical_address & ~uint32_t(3)) |
                        uint32_t(xenos::Endian::k8in32);
     dwords[offset++] = syscmd_identifier;
   }
@@ -812,6 +834,14 @@ void RegisterVideoExports(xe::cpu::ExportResolver* export_resolver,
   xeRtlInitializeCriticalSectionAndSpinCount(hsio_lock, pVdHSIOCalibrationLock,
                                              10000);
 }
+
+void VdRegisterHDCPNotification_entry(lpvoid_t notification_ptr,
+                                      dword_t register_notification) {
+  // The block is linked into a kernel list and its routine is called when the
+  // HDCP link state changes. The host presents frames itself and the state
+  // never changes. Nothing is ever called and there is nothing to track.
+}
+DECLARE_XBOXKRNL_EXPORT1(VdRegisterHDCPNotification, kVideo, kStub);
 
 }  // namespace xboxkrnl
 }  // namespace kernel

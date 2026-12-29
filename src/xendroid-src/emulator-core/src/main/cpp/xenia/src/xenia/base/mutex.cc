@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include "xenia/base/platform.h"
 #include "xenia/base/mutex.h"
 #include "xenia/base/cp_wait_stats.h"
 
@@ -103,7 +104,7 @@ inline int futex_wake(std::atomic<uint32_t>* addr, int count) {
                  0);
 }
 
-inline pid_t gettid() {
+XE_FIBER_TLS_ACCESS pid_t gettid() {
   // Cached per thread: this is on the xe_global_mutex lock/unlock fast path
   // (taken per kernel call and per GPU packet), and the raw syscall showed up
   // as ~2% of the GPU command processor thread in profiles.
@@ -145,7 +146,7 @@ void xe_global_mutex::lock() {
   lock_slow(site);
 }
 
-void xe_global_mutex::lock_slow(void* site) {
+XE_FIBER_TLS_ACCESS void xe_global_mutex::lock_slow(void* site) {
   cp_wait_stats::MutexScope contention_wait;
   pid_t self = gettid();
 
@@ -230,7 +231,7 @@ void xe_global_mutex::unlock() {
 
   // If state was 2 (contended), we need to wake a waiter
   if (state_.exchange(0, std::memory_order_release) == 2) {
-    if (cvars::log_cp_wait_stats && cp_wait_stats::is_cp) {
+    if (cvars::log_cp_wait_stats && cp_wait_stats::IsCp()) {
       cp_wait_stats::cp_wakes.fetch_add(1, std::memory_order_relaxed);
     }
     futex_wake(&state_, 1);

@@ -147,9 +147,14 @@ dword_result_t NtQueryInformationFile_entry(
       out_length = sizeof(*info);
       break;
     }
+    case XFileBasicInformation: {
+      status = X_STATUS_INVALID_PARAMETER;
+      out_length = 0;
+      break;
+    }
     default: {
-      // Unsupported, for now.
-      assert_always();
+      XELOGW("NtQueryInformationFile: unimplemented class {}",
+             static_cast<uint32_t>(info_class));
       status = X_STATUS_INVALID_PARAMETER;
       out_length = 0;
       break;
@@ -219,6 +224,14 @@ dword_result_t NtSetInformationFile_entry(
   switch (info_class) {
     case XFileBasicInformation: {
       auto info = info_ptr.as<X_FILE_BASIC_INFORMATION*>();
+      // Of the attributes only the directory bit is kept, which a file can't
+      // take.
+      if ((info->attributes & vfs::kFileAttributeDirectory) &&
+          !(file->entry()->attributes() & vfs::kFileAttributeDirectory)) {
+        result = X_STATUS_INVALID_PARAMETER;
+        out_length = 0;
+        break;
+      }
 
       bool basic_result = true;
       if (info->creation_time) {
@@ -234,7 +247,6 @@ dword_result_t NtSetInformationFile_entry(
         basic_result &= file->entry()->SetWriteTimestamp(info->last_write_time);
       }
 
-      basic_result &= file->entry()->SetAttributes(info->attributes);
       if (!basic_result) {
         result = X_STATUS_UNSUCCESSFUL;
       }
@@ -259,13 +271,18 @@ dword_result_t NtSetInformationFile_entry(
         return X_STATUS_INVALID_PARAMETER;
       }
 
-      file->Rename(target_path);
+      result = file->Rename(target_path, info->replace_existing != 0);
       out_length = sizeof(*info);
       break;
     }
     case XFileDispositionInformation: {
       auto info = info_ptr.as<X_FILE_DISPOSITION_INFORMATION*>();
       bool delete_on_close = info->delete_file ? true : false;
+      if (delete_on_close &&
+          (file->entry()->attributes() & vfs::kFileAttributeDirectory) &&
+          !file->entry()->is_empty_folder()) {
+        return X_STATUS_DIRECTORY_NOT_EMPTY;
+      }
       file->entry()->SetForDeletion(static_cast<bool>(info->delete_file));
       out_length = 0;
       XELOGW("NtSetInformationFile set deleting flag for {} on close to: {}",
@@ -319,10 +336,13 @@ dword_result_t NtSetInformationFile_entry(
       out_length = sizeof(*info);
       auto port =
           kernel_state()->object_table()->LookupObject<XIOCompletion>(handle);
-      if (!port) {
+      // Only an async handle binds to a port. It binds once.
+      if (file->is_synchronous() || file->HasCompletionPort()) {
+        result = X_STATUS_INVALID_PARAMETER;
+      } else if (!port) {
         result = X_STATUS_INVALID_HANDLE;
-      } else {
-        file->RegisterIOCompletionPort(key, port);
+      } else if (!file->RegisterIOCompletionPort(key, port)) {
+        result = X_STATUS_INVALID_PARAMETER;
       }
       break;
     }

@@ -35,6 +35,7 @@
 #include "xenia/base/string_buffer.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/thread_state.h"
+#include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 
 // As with normal Microsoft, there are like twelve different ways to access
@@ -269,7 +270,7 @@ void AudioSystem::WorkerThreadMain() {
             .count());
 
     size_t client_index = kMaximumClientCount;
-    uint64_t earliest_pump_us = std::numeric_limits<uint64_t>::max();
+    double earliest_pump_us = std::numeric_limits<double>::max();
     {
       std::lock_guard<std::mutex> clients_lock(clients_mutex_);
 
@@ -284,15 +285,14 @@ void AudioSystem::WorkerThreadMain() {
 
       if (client_index != kMaximumClientCount) {
         const double scalar = xe::Clock::guest_time_scalar();
-        const uint64_t min_us =
-            scalar > 0.0 ? static_cast<uint64_t>(kAudioPumpInterval / scalar)
-                         : kAudioPumpInterval;
+        const double min_us = scalar > 0.0 ? kAudioPumpIntervalExact / scalar
+                                           : kAudioPumpIntervalExact;
         // Counted from the deadline, so a late pump is made up and the host
         // queue absorbs the stall, until it falls further behind than the
         // queue holds.
-        uint64_t next_pump_us = earliest_pump_us + min_us;
-        if (now > earliest_pump_us + min_us * queued_frames_) {
-          next_pump_us = now + min_us;
+        double next_pump_us = earliest_pump_us + min_us;
+        if (double(now) > earliest_pump_us + min_us * queued_frames_) {
+          next_pump_us = double(now) + min_us;
         }
         clients_[client_index].next_pump_us = next_pump_us;
       }
@@ -316,9 +316,10 @@ void AudioSystem::WorkerThreadMain() {
     }
 
     // Pace to kAudioIntervalSlack ahead of the deadline.
-    const uint64_t wake_target_us = earliest_pump_us > kAudioIntervalSlack
-                                        ? earliest_pump_us - kAudioIntervalSlack
-                                        : 0;
+    const uint64_t wake_target_us =
+        earliest_pump_us > kAudioIntervalSlack
+            ? static_cast<uint64_t>(earliest_pump_us - kAudioIntervalSlack)
+            : 0;
     if (wake_target_us > now) {
       const std::chrono::milliseconds timeout((wake_target_us - now) / 1000);
       auto result =
@@ -368,6 +369,9 @@ void AudioSystem::WorkerThreadMain() {
 #if XE_PLATFORM_xendroid
       auto exec_begin = std::chrono::steady_clock::now();
 #endif
+      // A thread of XAudio2 may still have to see that the last frame cleared
+      // their barrier, and this one sets it again.
+      worker_thread_->kernel_state()->guest_scheduler()->WaitForSpinningThreads();
       processor_->Execute(worker_thread_->thread_state(), client_callback, args,
                           xe::countof(args));
 #if XE_PLATFORM_xendroid
@@ -404,6 +408,9 @@ void AudioSystem::WorkerThreadMain() {
           xe::threading::Wait(client_semaphores_[client_index].get(), false,
                               std::chrono::milliseconds(0)) ==
               xe::threading::WaitResult::kSuccess) {
+        worker_thread_->kernel_state()
+            ->guest_scheduler()
+            ->WaitForSpinningThreads();
         processor_->Execute(worker_thread_->thread_state(), client_callback,
                             args, xe::countof(args));
       }

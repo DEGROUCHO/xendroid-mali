@@ -1080,6 +1080,10 @@ typedef enum {
   XE_GPU_TEXTURE_SWIZZLE_RRRR = XE_GPU_MAKE_TEXTURE_SWIZZLE(R, R, R, R),
   XE_GPU_TEXTURE_SWIZZLE_RGGG = XE_GPU_MAKE_TEXTURE_SWIZZLE(R, G, G, G),
   XE_GPU_TEXTURE_SWIZZLE_RGBB = XE_GPU_MAKE_TEXTURE_SWIZZLE(R, G, B, B),
+  // 2- and 3-component formats fill the components they lack by repeating
+  // their own.
+  XE_GPU_TEXTURE_SWIZZLE_RGRG = XE_GPU_MAKE_TEXTURE_SWIZZLE(R, G, R, G),
+  XE_GPU_TEXTURE_SWIZZLE_RGBR = XE_GPU_MAKE_TEXTURE_SWIZZLE(R, G, B, R),
   XE_GPU_TEXTURE_SWIZZLE_RGBA = XE_GPU_MAKE_TEXTURE_SWIZZLE(R, G, B, A),
   XE_GPU_TEXTURE_SWIZZLE_0000 = XE_GPU_MAKE_TEXTURE_SWIZZLE(0, 0, 0, 0),
 } XE_GPU_TEXTURE_SWIZZLE;
@@ -1199,7 +1203,15 @@ constexpr uint32_t kTexture1DMaxWidth = 1 << kTexture1DMaxWidthLog2;
 // Limit the number of rows materialized when wide 1D textures are mapped to
 // 2D. Some games use very large widths with much less data behind them
 // (555308CE: an 8M-texel bone buffer, of which only the start is used).
-constexpr uint32_t kTexture1DWideMaxRows = 32;
+// 5345084D uses a 786432-texel k_8_8_8_8 texture (96 rows) for decision trees,
+// with data in all of it. So all rows are taken up to a size a texture may
+// really have, and only the first ones of a width that says nothing about the
+// data: 555308CE rewrites its buffer 12 times a frame, each a full reload.
+constexpr uint32_t kTexture1DWideMaxRows = 128;
+constexpr uint32_t kTexture1DWideRowsIfOversized = 32;
+constexpr uint32_t GetTexture1DWideRowCount(uint32_t rows) {
+  return rows <= kTexture1DWideMaxRows ? rows : kTexture1DWideRowsIfOversized;
+}
 constexpr uint32_t kTexture2DCubeMaxWidthHeightLog2 = 13;
 constexpr uint32_t kTexture2DCubeMaxWidthHeight =
     1 << kTexture2DCubeMaxWidthHeightLog2;

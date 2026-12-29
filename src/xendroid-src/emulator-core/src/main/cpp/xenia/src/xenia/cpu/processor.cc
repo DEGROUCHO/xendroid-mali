@@ -162,7 +162,13 @@ bool Processor::Setup(std::unique_ptr<backend::Backend> backend) {
 }
 
 void Processor::PreLaunch() {
-  if (cvars::break_on_start) {
+#if XE_PLATFORM_xendroid
+  // There is no debugger to resume the title.
+  const bool break_on_start = false;
+#else
+  const bool break_on_start = cvars::break_on_start;
+#endif
+  if (break_on_start) {
     // Start paused.
     XELOGI("Breaking into debugger because of --break_on_start...");
     execution_state_ = ExecutionState::kRunning;

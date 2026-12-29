@@ -339,6 +339,19 @@ void MessageBoxDialog::OnDraw(ImGuiIO& io) {
   }
 }
 
+void KeyboardInputDialog::CopyText(std::string_view text) {
+  if (text_buffer_.empty()) {
+    return;
+  }
+  size_t length = std::min(text.size(), text_buffer_.size() - 1);
+  while (length && length < text.size() &&
+         (uint8_t(text[length]) & 0xC0) == 0x80) {
+    --length;
+  }
+  std::memcpy(text_buffer_.data(), text.data(), length);
+  text_buffer_[length] = '\0';
+}
+
 void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
   if (!has_opened_) {
     ImGui::OpenPopup(title_.c_str());
@@ -392,10 +405,8 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
     // Context menu for paste functionality
     if (ImGui::BeginPopupContextItem("input_context_menu")) {
       if (ImGui::MenuItem("Paste")) {
-        if (ImGui::GetClipboardText() != nullptr) {
-          std::string clipboard_text = ImGui::GetClipboardText();
-          xe::string_util::copy_truncating(text_buffer_.data(), clipboard_text,
-                                           text_buffer_.size());
+        if (const char* clipboard = ImGui::GetClipboardText()) {
+          CopyText(clipboard);
         }
       }
       ImGui::EndPopup();
@@ -403,7 +414,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
     ImGui::PopID();
 
     if (input_submitted) {
-      text_ = std::string(text_buffer_.data(), text_buffer_.size());
+      text_ = text_buffer_.data();
       cancelled_ = false;
       ImGui::CloseCurrentPopup();
       Close();
@@ -411,7 +422,7 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
 
     // OK button
     if (ImGui::Button("OK")) {
-      text_ = std::string(text_buffer_.data(), text_buffer_.size());
+      text_ = text_buffer_.data();
       cancelled_ = false;
       ImGui::CloseCurrentPopup();
       Close();
@@ -626,10 +637,10 @@ dword_result_t XamShowKeyboardUI_entry(
   // being true once a provider is installed. Only text entry is affected.
   if (xe::ui::HasHostTextInputProvider()) {
     xe::ui::HostTextInputRequest request;
-    request.title = title ? xe::to_utf8(title.value()) : "";
-    request.description = description ? xe::to_utf8(description.value()) : "";
+    request.title = title ? xe::to_utf8_lossy(title.value()) : "";
+    request.description = description ? xe::to_utf8_lossy(description.value()) : "";
     request.default_text = XeKeyboardDefaultText(
-        user_index, default_text ? xe::to_utf8(default_text.value()) : "");
+        user_index, default_text ? xe::to_utf8_lossy(default_text.value()) : "");
     // buffer_length includes the terminator copy_and_swap_truncating reserves.
     request.max_length =
         buffer_length ? static_cast<uint32_t>(buffer_length) - 1 : 0;
@@ -1334,6 +1345,45 @@ dword_result_t XamShowEditProfileUI_entry(dword_t user_index) {
       close);
 }
 DECLARE_XAM_EXPORT1(XamShowEditProfileUI, kUserProfiles, kImplemented);
+
+dword_result_t XamShowGoldUpgradeUI_entry(dword_t user_index, dword_t unk,
+                                          dword_t title_id) {
+  return X_ERROR_FUNCTION_FAILED;
+}
+DECLARE_XAM_EXPORT1(XamShowGoldUpgradeUI, kUI, kStub);
+
+dword_result_t XamShowMultiplayerUpgradeUI_entry(dword_t user_index) {
+  return XamShowGoldUpgradeUI_entry(user_index, 6,
+                                    kernel_state()->emulator()->title_id());
+}
+DECLARE_XAM_EXPORT1(XamShowMultiplayerUpgradeUI, kUI, kImplemented);
+
+dword_result_t XamShowOptionalMediaUpdateRequiredUI_entry(
+    dword_t user_index, pointer_t<XAM_OVERLAPPED> overlapped) {
+  if (user_index >= XUserMaxUserCount && user_index != XUserIndexAny) {
+    if (overlapped) {
+      kernel_state()->CompleteOverlappedImmediateEx(overlapped.guest_address(),
+                                                    X_ERROR_FUNCTION_FAILED,
+                                                    X_E_INVALIDARG, 0);
+    } else {
+      XThread::SetLastError(X_E_INVALIDARG);
+    }
+    return X_ERROR_SUCCESS;
+  }
+  XELOGI("XamShowOptionalMediaUpdateRequiredUI: no message box to show");
+  if (overlapped) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped.guest_address(),
+                                                X_ERROR_SUCCESS);
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamShowOptionalMediaUpdateRequiredUI, kUI, kSketchy);
+
+// The friends list needs a user signed in to Live.
+dword_result_t XamShowFriendsUI_entry(dword_t user_index) {
+  return X_ERROR_ACCESS_DENIED;
+}
+DECLARE_XAM_EXPORT1(XamShowFriendsUI, kUserProfiles, kStub);
 
 }  // namespace xam
 }  // namespace kernel

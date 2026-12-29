@@ -3,7 +3,11 @@
     <!-- Window/launch theme before Compose draws. Platform Material NoActionBar
          (no XML Material Components dependency needed for a pure-Compose Activity);
          the in-app look comes from xendroidTheme (Material 3, Compose). -->
-    <style name="Theme.xendroidCompose" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.xendroidCompose" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- The dashboard is dark: no white flash before it draws. -->
+        <item name="android:windowBackground">#FF050B05</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 
     <!-- SP1-C emulator host: fullscreen, no chrome (legacy used
          Theme.NoTitleBar.Fullscreen). The Vulkan surface owns the whole screen. -->

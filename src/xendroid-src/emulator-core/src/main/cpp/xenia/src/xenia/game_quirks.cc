@@ -88,6 +88,16 @@ static const Quirk kQuirks[] = {
     // resolve, waiting for the GPU (off for the other games, see gpu_flags).
     {0x555308CE, "readback_resolve_uma_provider", true,
      "crash 828EC0D4 on a stale resolve"},
+    // And it resolves 57 times a frame: drawing the copies straight into the
+    // textures takes 1.5-2 ms off the GPU here (no gain in GTA IV, Black Ops 2).
+    {0x555308CE, "vulkan_deferred_surface_resolve", true, "57 resolves a frame"},
+    {0x555308CE, "vulkan_color_surface_resolve_wide", true,
+     "57 resolves a frame"},
+    {0x555308CE, "vulkan_color_surface_resolve_convert", true,
+     "57 resolves a frame"},
+    {0x555308CE, "vulkan_surface_readback_history", true,
+     "57 resolves a frame"},
+    {0x555308CE, "vulkan_surface_resolve_rounded", true, "57 resolves a frame"},
     // Spider-Man: Shattered Dimensions: black or duplicated band.
     {0x41560881, "force_depth_clamp", true, "black or duplicated band"},
     // Rise of the Tomb Raider: opening scene geometry.

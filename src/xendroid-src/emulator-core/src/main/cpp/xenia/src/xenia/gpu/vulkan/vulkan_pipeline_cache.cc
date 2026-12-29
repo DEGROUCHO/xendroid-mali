@@ -1146,6 +1146,22 @@ bool VulkanPipelineCache::ConfigurePipeline(
   return true;
 }
 
+VkPipeline VulkanPipelineCache::CreateCachedComputePipeline(
+    const VkComputePipelineCreateInfo& create_info) {
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  VkPipeline pipeline = VK_NULL_HANDLE;
+  std::shared_lock<std::shared_mutex> cache_lock(
+      vk_pipeline_cache_handle_mutex_);
+  if (vulkan_device->functions().vkCreateComputePipelines(
+          vulkan_device->device(), vk_pipeline_cache_, 1, &create_info, nullptr,
+          &pipeline) != VK_SUCCESS) {
+    return VK_NULL_HANDLE;
+  }
+  vk_pipeline_cache_dirty_.store(true, std::memory_order_relaxed);
+  return pipeline;
+}
+
 void VulkanPipelineCache::MaybeSaveVkPipelineCache() {
   // Periodically persist vk_pipeline_cache_ to disk so it survives Android
   // process kills (upstream only writes it in ShutdownShaderStorage, which
@@ -1271,6 +1287,29 @@ void VulkanPipelineCache::AwaitPipelineCompletion() {
     creation_request_cond_.notify_one();
     cp_wait_stats::Scope pipeline_wait(cp_wait_stats::kPipeline);
     xe::threading::Wait(creation_completion_event_.get(), false);
+  }
+}
+
+void VulkanPipelineCache::AwaitPipeline(const Pipeline& pipeline) {
+  if (creation_threads_.empty()) {
+    return;
+  }
+  cp_wait_stats::Scope pipeline_wait(cp_wait_stats::kPipeline);
+  const auto is_ready = [&pipeline]() {
+    const VkPipeline created = pipeline.pipeline.load(std::memory_order_acquire);
+    return created != VK_NULL_HANDLE &&
+           created !=
+               pipeline.placeholder_pipeline.load(std::memory_order_acquire);
+  };
+  while (!is_ready()) {
+    {
+      std::lock_guard<std::mutex> lock(creation_request_lock_);
+      if (creation_queue_.empty() && creation_threads_busy_ == 0) {
+        // Its creation has failed, or it completed after the check.
+        return;
+      }
+    }
+    xe::threading::NanoSleep(50000);
   }
 }
 
@@ -1799,7 +1838,7 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
 
   description_out.depth_clamp_enable =
       device_properties.depthClamp &&
-      (regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable ||
+      (!draw_util::IsZClipped(regs) ||
        cvars::force_depth_clamp);
 
   // TODO(Triang3l): Tessellation.

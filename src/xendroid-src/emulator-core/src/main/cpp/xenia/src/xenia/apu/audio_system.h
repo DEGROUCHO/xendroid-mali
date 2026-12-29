@@ -36,6 +36,9 @@ class AudioSystem {
   static constexpr size_t kMinimumQueuedFrames = 4;
   static constexpr size_t kMaximumQueuedFrames = 64;
   static constexpr uint32_t kAudioPumpInterval = 5333u;
+  // 256 samples at 48 kHz, in microseconds. The deadlines need the fraction:
+  // without it the pump runs ahead of the host by a frame every 85 seconds.
+  static constexpr double kAudioPumpIntervalExact = 16000.0 / 3.0;
   static constexpr uint32_t kAudioIntervalSlack = 400u;
 
   virtual ~AudioSystem();
@@ -113,7 +116,7 @@ class AudioSystem {
     uint32_t wrapped_callback_arg = 0;
     bool in_use = false;
     // Wall-clock deadline for this client's next pump.
-    uint64_t next_pump_us = 0;
+    double next_pump_us = 0;
     std::atomic<uint32_t> frames_submitted{0};
     std::atomic<uint32_t> frames_processed{0};
     std::atomic<uint32_t> frames_dropped{0};

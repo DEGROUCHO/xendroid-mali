@@ -10,11 +10,13 @@
 #ifndef XENIA_CPU_FUNCTION_H_
 #define XENIA_CPU_FUNCTION_H_
 
+#include <deque>
 #include <memory>
 #include <vector>
 
 #include "xenia/cpu/function_debug_info.h"
 #include "xenia/cpu/function_trace_data.h"
+#include "xenia/cpu/ppc/ppc_block_loops.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/symbol.h"
 #include "xenia/cpu/thread_state.h"
@@ -135,6 +137,8 @@ class GuestFunction : public Function {
   }
   FunctionTraceData& trace_data() { return trace_data_; }
   std::vector<SourceMapEntry>& source_map() { return source_map_; }
+  // Those its machine code has the addresses of.
+  std::deque<ppc::BlockLoop>& block_loops() { return block_loops_; }
 
   ExternHandler extern_handler() const { return extern_handler_; }
   Export* export_data() const { return export_data_; }
@@ -156,6 +160,7 @@ class GuestFunction : public Function {
   std::unique_ptr<FunctionDebugInfo> debug_info_;
   FunctionTraceData trace_data_;
   std::vector<SourceMapEntry> source_map_;
+  std::deque<ppc::BlockLoop> block_loops_;
   ExternHandler extern_handler_ = nullptr;
   Export* export_data_ = nullptr;
 };

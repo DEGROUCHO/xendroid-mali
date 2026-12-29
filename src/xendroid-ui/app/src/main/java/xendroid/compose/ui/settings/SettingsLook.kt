@@ -1,5 +1,8 @@
 package xendroid.compose.ui.settings
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FilterChip
 import xendroid.compose.l10n
 
 import androidx.compose.foundation.background
@@ -26,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -47,14 +49,11 @@ import xendroid.compose.ui.theme.XdFont
 
 internal val GlassFill = Color.White.copy(alpha = 0.10f)
 internal val GlassEdge = Color.White.copy(alpha = 0.18f)
-private val TileShape = RoundedCornerShape(14.dp)
-private val TileSheen = Brush.linearGradient(
-    0f to Color.White.copy(alpha = 0.16f), 0.42f to Color.Transparent,
-)
+private val TileShape = RoundedCornerShape(6.dp)
 private val TileBase = Brush.linearGradient(
     listOf(Color.White.copy(alpha = 0.13f), Color.White.copy(alpha = 0.05f)),
 )
-private val IconBrush = Brush.verticalGradient(listOf(Color(0xFF66C629), Color(0xFF168B16)))
+private val IconGreen = Color(0xFF107C10)
 
 /** How a schema section is presented: Italian name, what it is about, its icon. */
 internal class SectionLook(val name: String, val about: String, val icon: ImageVector)
@@ -127,16 +126,12 @@ internal fun SectionTile(look: SectionLook, settingsCount: Int, modified: Int, o
             .height(118.dp)
             .clip(TileShape)
             .background(TileBase)
-            .drawWithContent {
-                drawContent()
-                drawRect(TileSheen)
-            }
             .border(1.dp, Color.White.copy(alpha = 0.16f), TileShape)
             .clickable(role = Role.Button, onClick = onOpen)
             .padding(14.dp),
     ) {
         Box(
-            Modifier.size(40.dp).background(IconBrush, RoundedCornerShape(12.dp)),
+            Modifier.size(40.dp).background(IconGreen, RoundedCornerShape(4.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(look.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
@@ -158,8 +153,9 @@ internal fun SectionTile(look: SectionLook, settingsCount: Int, modified: Int, o
         Column(Modifier.align(Alignment.BottomStart), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(look.name, fontFamily = XdFont, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             Text(
-                listOf(look.about, "$settingsCount " + if (settingsCount == 1) l10n("option", "opzione") else l10n("options", "opzioni"))
-                    .filter { it.isNotEmpty() }.joinToString(" · "),
+                // Next to a description the bare number is enough: the word was cut off on phones.
+                if (look.about.isNotEmpty()) "${look.about} · $settingsCount"
+                else "$settingsCount " + if (settingsCount == 1) l10n("option", "opzione") else l10n("options", "opzioni"),
                 fontFamily = XdFont,
                 fontSize = 12.sp,
                 color = Color.White.copy(alpha = 0.65f),
@@ -168,6 +164,21 @@ internal fun SectionTile(look: SectionLook, settingsCount: Int, modified: Int, o
             )
         }
     }
+}
+
+/** A choice among a few: the selected one is filled green, not just a shade darker. */
+@Composable
+internal fun ChoiceChip(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit, modifier: Modifier = Modifier) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = label,
+        modifier = modifier,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primary,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+        ),
+    )
 }
 
 /** Material icon outlines (Apache 2.0) as vectors, without the whole extended icon set. */

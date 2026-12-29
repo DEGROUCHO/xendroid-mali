@@ -45,7 +45,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // TODO(Triang3l): Change to 0xYYYYMMDD once it's out of the rapid
     // prototyping stage (easier to do small granular updates with an
     // incremental counter).
-    static constexpr uint32_t kVersion = 22;
+    static constexpr uint32_t kVersion = 25;
 
     enum class DepthStencilMode : uint32_t {
       kNoModifiers,
@@ -169,6 +169,18 @@ class SpirvShaderTranslator : public ShaderTranslator {
                   DepthStencilMode::kNoAlphaToCoverage ||
               pixel.depth_stencil_mode == DepthStencilMode::kNoModifiers);
     }
+    // Like kEarlyTestsWithKillMarker, but marks a draw that may discard and
+    // writes the stencil without writing the depth, on a driver that keeps the
+    // stencil of the discarded pixels unless the shader outputs the depth: the
+    // rasterized depth is output unchanged.
+    static constexpr uint32_t kDepthPassthroughMarker = 2;
+    bool IsDepthPassthrough() const {
+      return !pixel.param_gen_enable &&
+             pixel.param_gen_interpolator == kDepthPassthroughMarker &&
+             (pixel.depth_stencil_mode ==
+                  DepthStencilMode::kNoAlphaToCoverage ||
+              pixel.depth_stencil_mode == DepthStencilMode::kNoModifiers);
+    }
     uint32_t GetR32UintOutputSlot() const {
       uint32_t marker =
           uint32_t(pixel.rt0_blend_rgb_factor_for_premult);
@@ -196,6 +208,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
   static bool IsSamplesAsPixelsCoarseAllowed(Modification modification,
                                              bool shader_writes_depth) {
     if (!modification.pixel.resolution_scale_native || shader_writes_depth ||
+        modification.IsDepthPassthrough() ||
         modification.pixel.dynamic_addressable_register_count >= 126) {
       return false;
     }
@@ -605,6 +618,9 @@ class SpirvShaderTranslator : public ShaderTranslator {
     bool bindless_nonuniform = false;
     // Emulate 0 * anything = 0 by replacing NaN products with +0.
     bool multiply_zero_nan_select = false;
+    // See the same properties of ui::vulkan::VulkanDevice.
+    bool mali_discard_keeps_stencil = false;
+    bool mali_constant_varying_bug = false;
   };
 
   SpirvShaderTranslator(const Features& features,
@@ -882,6 +898,11 @@ class SpirvShaderTranslator : public ShaderTranslator {
            depth_stencil_mode ==
                Modification::DepthStencilMode::kFloat24RoundingPolygonOffset;
   }
+  // Whether the current non-FSI pixel shader outputs the rasterized depth.
+  bool DSV_IsPassingDepthThrough() const {
+    return !edram_fragment_shader_interlock_ &&
+           GetSpirvShaderModification().IsDepthPassthrough();
+  }
   // Whether the current non-FSI pixel shader applies polygon offset via shader
   // depth output instead of fixed function bias.
   bool DSV_IsApplyingPolygonOffset() const {
@@ -1069,6 +1090,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // set internally, optionally doing linear interpolation between the an
   // existing value and the new one (the result location may be the same as for
   // the first lerp endpoint, but not across signedness).
+  // The floored `layer` of a stacked texture of `layer_count` layers (floats)
+  // within it by the ClampMode `clamp_mode`, the border modes as the edge ones.
+  spv::Id ClampStackedLayer(spv::Id layer, spv::Id layer_count,
+                            spv::Id clamp_mode);
   void SampleTexture(spv::Builder::TextureParameters& texture_parameters,
                      spv::ImageOperandsMask image_operands_mask,
                      spv::Id image_unsigned, spv::Id image_signed,

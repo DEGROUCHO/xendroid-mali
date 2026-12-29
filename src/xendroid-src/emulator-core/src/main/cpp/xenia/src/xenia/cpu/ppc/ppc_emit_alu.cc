@@ -56,14 +56,15 @@ Value* SignedDivDidOverflow(PPCHIRBuilder& f, Value* dividend, Value* divisor,
                     f.CompareEQ(divisor, f.Not(f.LoadZero(divisor->type)))));
 }
 
-// https://github.com/sebastianbiallas/pearpc/blob/0b3c823f61456faa677f6209545a7b906e797421/src/cpu/cpu_generic/ppc_tools.h#L26
 Value* AddWithCarryDidCarry(PPCHIRBuilder& f, Value* v1, Value* v2, Value* v3) {
-  v1 = f.Truncate(v1, INT32_TYPE);
-  v2 = f.Truncate(v2, INT32_TYPE);
   assert_true(v3->type == INT8_TYPE);
-  v3 = f.ZeroExtend(v3, INT32_TYPE);
-  return f.Or(f.CompareULT(f.Add(f.Add(v1, v2), v3), v3),
-              f.CompareULT(f.Add(v1, v2), v1));
+  // The carry out of bit 31 is bit 32 of the low words' sum, zero extended:
+  // two adds and a shift, with no compares
+  Value* sum =
+      f.Add(f.Add(f.ZeroExtend(f.Truncate(v1, INT32_TYPE), INT64_TYPE),
+                  f.ZeroExtend(f.Truncate(v2, INT32_TYPE), INT64_TYPE)),
+            f.ZeroExtend(v3, INT64_TYPE));
+  return f.Truncate(f.Shr(sum, 32), INT8_TYPE);
 }
 
 int InstrEmit_addx(PPCHIRBuilder& f, const InstrData& i) {
@@ -1204,9 +1205,11 @@ int InstrEmit_sradx(PPCHIRBuilder& f, const InstrData& i) {
   Value* v = f.Sha(rt, clamp_sh);
 
   // CA is set if any bits are shifted out of the right and if the result
-  // is negative.
-  Value* ca =
-      f.And(f.IsTrue(f.Shr(rt, 63)), f.CompareNE(f.Shl(v, clamp_sh), rt));
+  // is negative. A shift of 64 or more shifts out every bit, which the
+  // clamped compare misses for 0x8000000000000000.
+  Value* ca = f.And(f.IsTrue(f.Shr(rt, 63)),
+                    f.Or(f.CompareNE(f.Shl(v, clamp_sh), rt),
+                         f.CompareUGT(sh, f.LoadConstantInt8(0x3F))));
   f.StoreCA(ca);
 
   f.StoreGPR(i.X.RA, v);
@@ -1261,12 +1264,14 @@ int InstrEmit_srawx(PPCHIRBuilder& f, const InstrData& i) {
   Value* sh =
       f.And(f.Truncate(f.LoadGPR(i.X.RB), INT8_TYPE), f.LoadConstantInt8(0x3F));
   Value* clamp_sh = f.Min(sh, f.LoadConstantInt8(0x1F));
-  Value* v = f.Sha(rt, f.Min(sh, clamp_sh));
+  Value* v = f.Sha(rt, clamp_sh);
 
   // CA is set if any bits are shifted out of the right and if the result
-  // is negative.
-  Value* ca =
-      f.And(f.IsTrue(f.Shr(rt, 31)), f.CompareNE(f.Shl(v, clamp_sh), rt));
+  // is negative. A shift of 32 or more shifts out every bit, which the
+  // clamped compare misses for 0x80000000.
+  Value* ca = f.And(f.IsTrue(f.Shr(rt, 31)),
+                    f.Or(f.CompareNE(f.Shl(v, clamp_sh), rt),
+                         f.CompareUGT(sh, f.LoadConstantInt8(0x1F))));
   f.StoreCA(ca);
 
   v = f.SignExtend(v, INT64_TYPE);

@@ -208,11 +208,13 @@ class ContentPackage {
   }
 
   const uint32_t GetPackageLicense() const { return license_; }
+  const std::filesystem::path& package_path() const { return package_path_; }
 
  private:
   KernelState* kernel_state_;
   std::string root_name_;
   std::string device_path_;
+  std::filesystem::path package_path_;
   XCONTENT_AGGREGATE_DATA content_data_;
   uint32_t license_;
 };
@@ -258,10 +260,13 @@ class ContentManager {
   X_RESULT SetContentThumbnail(const uint64_t xuid,
                                const XCONTENT_AGGREGATE_DATA& data,
                                std::vector<uint8_t> buffer);
+  // Empties the package but for its thumbnail.
+  X_RESULT TruncateContent(const uint64_t xuid,
+                           const XCONTENT_AGGREGATE_DATA& data);
   X_RESULT DeleteContent(const uint64_t xuid,
                          const XCONTENT_AGGREGATE_DATA& data);
   std::filesystem::path ResolveGameUserContentPath(const uint64_t xuid);
-  bool IsContentOpen(const XCONTENT_AGGREGATE_DATA& data) const;
+  bool IsContentOpen(const std::filesystem::path& package_path) const;
   void CloseOpenedFilesFromContent(const std::string_view root_name);
 
   uint64_t GetContentTotalSpace() const;

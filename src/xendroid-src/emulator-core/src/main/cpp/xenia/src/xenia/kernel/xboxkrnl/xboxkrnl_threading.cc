@@ -282,16 +282,15 @@ dword_result_t NtResumeThread_entry(dword_t handle,
 DECLARE_XBOXKRNL_EXPORT1(NtResumeThread, kThreading, kImplemented);
 
 dword_result_t KeResumeThread_entry(pointer_t<X_KTHREAD> thread_ptr) {
-  X_STATUS result = X_STATUS_SUCCESS;
+  // Unlike NtResumeThread, returns the count from before.
+  uint32_t previous_suspend_count = 0;
   auto thread = XObject::GetNativeObject<XThread>(kernel_state(), thread_ptr,
                                                   DISPATCHER_THREAD);
   if (thread) {
-    result = thread->Resume();
-  } else {
-    result = X_STATUS_INVALID_HANDLE;
+    thread->Resume(&previous_suspend_count);
   }
 
-  return result;
+  return previous_suspend_count;
 }
 DECLARE_XBOXKRNL_EXPORT1(KeResumeThread, kThreading, kImplemented);
 
@@ -339,7 +338,7 @@ dword_result_t NtSuspendThread_entry(dword_t handle,
     return X_STATUS_INVALID_HANDLE;
   }
 
-  if (suspend_count_ptr) {
+  if (suspend_count_ptr && XSUCCEEDED(result)) {
     *suspend_count_ptr = suspend_count;
   }
 
@@ -1102,7 +1101,7 @@ thread_local PolledEventMemo polled_event_memo;
 // The event |handle| names, or null if it is not an event - without the
 // global lock when it is the same handle as last time and no handle has been
 // added or closed since.
-XEvent* LookupPolledEvent(uint32_t handle) {
+XE_FIBER_TLS_ACCESS XEvent* LookupPolledEvent(uint32_t handle) {
   auto* table = kernel_state()->object_table();
   PolledEventMemo& memo = polled_event_memo;
   const uint64_t generation = table->mutation_generation();
@@ -1298,6 +1297,17 @@ uint32_t xeNtWaitForMultipleObjectsEx(uint32_t count, xe::be<uint32_t>* handles,
         return X_STATUS_INVALID_PARAMETER;
       }
       objects[n] = std::move(object);
+    }
+  }
+
+  // A wait for all can't name an object twice, by any handle.
+  if (wait_type == X_KWAIT_REASON::WaitAll) {
+    for (uint32_t i = 0; i < count; i++) {
+      for (uint32_t j = i + 1; j < count; j++) {
+        if (objects[i].get() == objects[j].get()) {
+          return X_STATUS_INVALID_PARAMETER_MIX;
+        }
+      }
     }
   }
 
@@ -1654,6 +1664,14 @@ static bool ProcessApcList(PPCContext* ctx, X_KTHREAD* current_thread,
     xe::store_and_swap<uint32_t>(scratch_ptr + 8, apc->arg1);
     xe::store_and_swap<uint32_t>(scratch_ptr + 12, apc->arg2);
     util::XeRemoveEntryList(&apc->list_entry, ctx);
+    if (apc_queue.flink_ptr == ctx->HostToGuestVirtual(&apc->list_entry)) {
+      // Still the first one, so its links are not those of the list and it
+      // would run forever.
+      XELOGE("Dropping the APCs of thread {:08X}: their list is overwritten",
+             ctx->HostToGuestVirtual(current_thread));
+      apc_queue.Initialize(ctx);
+      break;
+    }
     apc->enqueued = 0;
 
     xeKeKfReleaseSpinLock(ctx, &current_thread->apc_lock, unlocked_irql);
@@ -1681,6 +1699,11 @@ static bool ProcessApcList(PPCContext* ctx, X_KTHREAD* current_thread,
       uint64_t normal_args[] = {normal_context, arg1, arg2};
       ctx->processor->Execute(ctx->thread_state, normal_routine, normal_args,
                               xe::countof(normal_args));
+    }
+
+    // The thread may have been terminated while the routines ran.
+    if (auto* scheduler = ctx->kernel_state->guest_scheduler()) {
+      scheduler->ExitIfTerminated();
     }
 
     unlocked_irql = xeKeKfAcquireSpinLock(ctx, &current_thread->apc_lock);
@@ -2255,6 +2278,27 @@ void KeInitializeTimerEx_entry(pointer_t<X_KTIMER> timer, dword_t type,
   xeKeInitializeTimerEx(timer, type, proctype & 0xFF, context);
 }
 DECLARE_XBOXKRNL_EXPORT1(KeInitializeTimerEx, kThreading, kImplemented);
+
+void KeInitializeMutant_entry(pointer_t<X_KMUTANT> mutant,
+                              dword_t initial_owner) {
+  mutant.Zero();
+  mutant->header.type = X_DISPATCHER_FLAGS::DISPATCHER_MUTANT;
+  mutant->header.signal_state = initial_owner ? 0 : 1;
+  // Created now so an initial owner is the calling thread.
+  XObject::GetNativeObject<XMutant>(kernel_state(), mutant);
+}
+DECLARE_XBOXKRNL_EXPORT1(KeInitializeMutant, kThreading, kImplemented);
+
+dword_result_t KeReleaseMutant_entry(pointer_t<X_KMUTANT> mutant,
+                                     dword_t priority_increment,
+                                     dword_t abandon, dword_t wait) {
+  const int32_t previous = int32_t(uint32_t(mutant->header.signal_state));
+  if (auto native = XObject::GetNativeObject<XMutant>(kernel_state(), mutant)) {
+    native->ReleaseMutant(priority_increment, !!abandon, !!wait);
+  }
+  return previous;
+}
+DECLARE_XBOXKRNL_EXPORT1(KeReleaseMutant, kThreading, kImplemented);
 
 }  // namespace xboxkrnl
 }  // namespace kernel

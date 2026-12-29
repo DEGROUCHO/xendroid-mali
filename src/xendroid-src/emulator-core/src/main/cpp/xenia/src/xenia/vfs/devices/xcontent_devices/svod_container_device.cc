@@ -10,6 +10,7 @@
 #include "xenia/vfs/devices/xcontent_devices/svod_container_device.h"
 #include "xenia/base/logging.h"
 #include "xenia/vfs/devices/xcontent_devices/svod_container_entry.h"
+#include "xenia/vfs/gdfx_util.h"
 
 namespace xe {
 namespace vfs {
@@ -100,8 +101,7 @@ XContentContainerDevice::Result SvodContainerDevice::Read() {
   struct {
     uint32_t block;
     uint32_t size;
-    uint32_t creation_date;
-    uint32_t creation_time;
+    uint64_t creation_time;  // A FILETIME, not FAT date and time words.
   } root_data;
   static_assert_size(root_data, 0x10);
 
@@ -111,8 +111,7 @@ XContentContainerDevice::Result SvodContainerDevice::Read() {
     return Result::kReadError;
   }
 
-  const uint64_t root_creation_timestamp =
-      decode_fat_timestamp(root_data.creation_date, root_data.creation_time);
+  const uint64_t root_creation_timestamp = root_data.creation_time;
 
   auto root_entry = new SvodContainerEntry(this, nullptr, "", &files_);
   root_entry->attributes_ = kFileAttributeDirectory;
@@ -122,7 +121,10 @@ XContentContainerDevice::Result SvodContainerDevice::Read() {
   root_entry_ = std::unique_ptr<Entry>(root_entry);
 
   // Traverse all child entries
-  return ReadEntry(root_data.block, 0, root_entry);
+  open_entries_.clear();
+  const Result result = ReadEntry(root_data.block, 0, root_entry);
+  open_entries_.clear();
+  return result;
 }
 
 SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
@@ -164,6 +166,12 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
     return Result::kReadError;
   }
 
+  if (dir_entry.node_l == kGdfxPaddingOffset) {
+    const uint32_t padded_ordinal = GdfxPaddedEntryOrdinal(ordinal);
+    return padded_ordinal ? ReadEntry(block, padded_ordinal, parent)
+                          : Result::kSuccess;
+  }
+
   auto name_buffer = std::make_unique<char[]>(dir_entry.name_length);
   if (fread(name_buffer.get(), 1, dir_entry.name_length, file) !=
       dir_entry.name_length) {
@@ -175,6 +183,13 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
   // Filename is stored as Windows-1252, convert it to UTF-8.
   auto ansi_name = std::string(name_buffer.get(), dir_entry.name_length);
   auto name = xe::win1252_to_utf8(ansi_name);
+
+  // A damaged directory can lead back into itself.
+  if (!open_entries_.emplace(block, ordinal).second) {
+    XELOGE("ReadEntrySVOD directory entry {} of block {:08X} leads to itself",
+           ordinal, block);
+    return Result::kReadError;
+  }
 
   // Read the left node
   if (dir_entry.node_l) {
@@ -262,6 +277,7 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
     }
   }
 
+  open_entries_.erase({block, ordinal});
   return Result::kSuccess;
 }
 

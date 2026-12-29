@@ -1391,6 +1391,7 @@ class DeferredCommandBuffer {
 
   static constexpr size_t kCommandCountSlots = 64;
   uint64_t command_counts_[kCommandCountSlots] = {};
+  mutable uint64_t appended_command_counts_[kCommandCountSlots] = {};
 
  public:
   // Shrinks the last recorded begin-pass render area to the union of the

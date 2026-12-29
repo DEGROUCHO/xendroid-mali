@@ -8,18 +8,30 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 
 #include "xenia/base/atomic.h"
+#include "xenia/base/clock.h"
+#include "xenia/base/cvar.h"
 #include "xenia/base/pe_image.h"
+#include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xthread.h"
+
+DEFINE_uint32(
+    guest_critical_section_awake_us, 50,
+    "A guest thread that finds a critical section taken looks again for up to "
+    "this many microseconds before sleeping, while the owner is on a CPU and "
+    "nobody else waits for it. A lock where this doesn't pay is slept on at "
+    "once for its next 200 entries. 0 always sleeps at once.",
+    "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -321,7 +333,11 @@ dword_result_t RtlUnicodeStringToAnsiString_entry(
 
   std::u16string unicode_str =
       util::TranslateUnicodeString(kernel_memory(), source_ptr);
-  std::string ansi_str = xe::to_utf8(unicode_str);
+  // A byte per character, '?' for one past 0xFF.
+  std::string ansi_str(unicode_str.size(), '\0');
+  std::ranges::transform(unicode_str, ansi_str.begin(), [](char16_t c) {
+    return c < 0x100 ? static_cast<char>(c) : '?';
+  });
   if (ansi_str.size() > 0xFFFF - 1) {
     return X_STATUS_INVALID_PARAMETER_2;
   }
@@ -605,6 +621,70 @@ static void CriticalSectionPrefetchW(const void* vp) {
 #endif
 }
 
+// Whether |cs| is likely to be free soon: its owner is on a CPU, or it was just
+// handed to a thread that is waking up, and no other thread sleeps for it.
+static bool IsCriticalSectionFreeSoon(X_RTL_CRITICAL_SECTION* cs) {
+  const uint32_t owner = cs->owning_thread;
+  if (owner && !kernel_state()->guest_scheduler()->IsOnCpu(owner)) {
+    return false;
+  }
+  // The owner changes the two counts one after the other. A look in between may
+  // see a sleeper that isn't there, which only ends the wait early.
+  const int32_t entries =
+      *reinterpret_cast<volatile int32_t*>(&cs->lock_count) + 1;
+  return entries <= std::max(int32_t(cs->recursion_count), 1);
+}
+
+// Stays awake for a moment for a lock that is likely to be free soon. Sleeping
+// costs both threads a trip through the host's scheduler, far longer than most
+// locks are held.
+static XE_NOINLINE bool WaitAwakeForCriticalSection(
+    X_RTL_CRITICAL_SECTION* cs) {
+  XThread* self = XThread::GetCurrentFiberThread();
+  if (!self || !cvars::guest_critical_section_awake_us) {
+    return false;
+  }
+  static const int64_t us =
+      std::max(int64_t(Clock::host_tick_frequency_raw() / 1000000), int64_t(1));
+  // Enough for a sleeper to wake up, take the lock and leave it.
+  const int64_t max_wait =
+      int64_t(std::min(cvars::guest_critical_section_awake_us, 1000u)) * us;
+  // One number per lock. From 0 up it is the time that may still be spent on
+  // it: a wait takes from it, one that gets the lock adds what the sleep would
+  // have cost. Used up, it counts the entries that sleep at once before the
+  // next try. It only decides how to wait, so locks that share one lose just
+  // speed.
+  static std::atomic<int64_t> credits[251];
+  auto& credit = credits[(reinterpret_cast<uintptr_t>(cs) >> 2) % 251];
+  const int64_t max_credit = 4 * max_wait;
+  int64_t left = credit.load(std::memory_order_relaxed);
+  if (left < 0) {
+    credit.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  }
+  if (!left) {
+    credit.fetch_add(max_credit, std::memory_order_relaxed);
+  }
+  const uint64_t start = Clock::host_tick_count_raw();
+  int64_t waited = 0;
+  bool taken = false;
+  while (!taken && waited < max_wait && IsCriticalSectionFreeSoon(cs) &&
+         !kernel_state()->guest_scheduler()->DispatchWanted(self)) {
+    xe::SpinPause();
+    taken = *reinterpret_cast<volatile int32_t*>(&cs->lock_count) == -1 &&
+            xe::atomic_cas(-1, 0, &cs->lock_count);
+    waited = int64_t(Clock::host_tick_count_raw() - start);
+  }
+  const int64_t change = (taken ? 25 * us : 0) - waited;
+  left = credit.fetch_add(change, std::memory_order_relaxed) + change;
+  if (left <= 0) {
+    credit.store(-200, std::memory_order_relaxed);
+  } else if (left > max_credit) {
+    credit.store(max_credit, std::memory_order_relaxed);
+  }
+  return taken;
+}
+
 void RtlEnterCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
   if (!cs.guest_address()) {
     XELOGE("Null critical section in RtlEnterCriticalSection!");
@@ -629,6 +709,13 @@ void RtlEnterCriticalSection_entry(pointer_t<X_RTL_CRITICAL_SECTION> cs) {
       cs->recursion_count = 1;
       return;
     }
+  }
+
+  if (xe::atomic_cas(-1, 0, &cs->lock_count) ||
+      WaitAwakeForCriticalSection(cs)) {
+    cs->owning_thread = cur_thread;
+    cs->recursion_count = 1;
+    return;
   }
 
   if (xe::atomic_inc(&cs->lock_count) != 0) {
@@ -722,10 +809,9 @@ static_assert_size(X_TIME_FIELDS, 16);
 // https://docs.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtltimetotimefields
 void RtlTimeToTimeFields_entry(lpqword_t time_ptr,
                                pointer_t<X_TIME_FIELDS> time_fields_ptr) {
-  // Use host clock because we don't want scaling to be applied, just conversion
-  using xe::chrono::WinSystemClock;
   auto tp =
-      WinSystemClock::to_sys(WinSystemClock::from_file_time(time_ptr.value()));
+      xe::chrono::filetime_epoch +
+      xe::chrono::hundrednanoseconds{static_cast<int64_t>(time_ptr.value())};
   auto dp = date::floor<date::days>(tp);
   auto year_month_day = date::year_month_day{dp};
   auto weekday = date::weekday{dp};
@@ -745,7 +831,6 @@ DECLARE_XBOXKRNL_EXPORT1(RtlTimeToTimeFields, kNone, kImplemented);
 // https://docs.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtltimefieldstotime
 dword_result_t RtlTimeFieldsToTime_entry(
     pointer_t<X_TIME_FIELDS> time_fields_ptr, lpqword_t time_ptr) {
-  using xe::chrono::WinSystemClock;
   if (time_fields_ptr->year < 1601 || time_fields_ptr->month < 1 ||
       time_fields_ptr->month > 12 || time_fields_ptr->day < 1 ||
       time_fields_ptr->day > 31 || time_fields_ptr->hour > 23 ||
@@ -761,12 +846,13 @@ dword_result_t RtlTimeFieldsToTime_entry(
     return 0;
   }
   auto dp = static_cast<date::sys_days>(year_month_day);
-  std::chrono::system_clock::time_point time = dp;
-  time += std::chrono::hours{time_fields_ptr->hour};
-  time += std::chrono::minutes{time_fields_ptr->minute};
-  time += std::chrono::seconds{time_fields_ptr->second};
-  time += std::chrono::milliseconds{time_fields_ptr->milliseconds};
-  *time_ptr = WinSystemClock::to_file_time(WinSystemClock::from_sys(time));
+  auto time = std::chrono::duration_cast<xe::chrono::hundrednanoseconds>(
+      (dp - xe::chrono::filetime_epoch) +
+      std::chrono::hours{time_fields_ptr->hour} +
+      std::chrono::minutes{time_fields_ptr->minute} +
+      std::chrono::seconds{time_fields_ptr->second} +
+      std::chrono::milliseconds{time_fields_ptr->milliseconds});
+  *time_ptr = static_cast<uint64_t>(time.count());
   return 1;
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlTimeFieldsToTime, kNone, kImplemented);

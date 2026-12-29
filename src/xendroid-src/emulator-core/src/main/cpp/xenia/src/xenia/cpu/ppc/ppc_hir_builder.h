@@ -103,6 +103,8 @@ class PPCHIRBuilder : public hir::HIRBuilder {
   void CopyFPSCRToCR1();
   Value* LoadXER();
   void StoreXER(Value* value);
+  // XER[25:31] as an INT64
+  Value* LoadXERCount();
   // Call before UpdateCR, which copies XER[SO] into the CR field.
   void StoreOV(Value* value);
   Value* LoadCA();
@@ -122,6 +124,10 @@ class PPCHIRBuilder : public hir::HIRBuilder {
   void SetReturnAddress(Value* value);
 
  private:
+  // Finds the loops that only copy or fill memory.
+  void FindBlockLoops();
+  // Comes before such a loop. Runs most rounds at once if many are left.
+  void EnterBlockLoop(const BlockLoop& loop);
   void MaybeBreakOnInstruction(uint32_t address);
   void AnnotateLabel(uint32_t address, Label* label);
 
@@ -137,6 +143,7 @@ class PPCHIRBuilder : public hir::HIRBuilder {
   uint64_t instr_count_;
   Instr** instr_offset_list_;
   Label** label_list_;
+  std::unordered_map<uint32_t, const BlockLoop*> block_loops_;
 
   // Set only while TryInlineLeafCall expands a leaf with internal branches:
   // its branch targets resolve through inline_labels_ ([inline_start_,

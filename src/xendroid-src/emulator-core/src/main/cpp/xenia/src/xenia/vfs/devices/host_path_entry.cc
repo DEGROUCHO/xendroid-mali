@@ -105,7 +105,8 @@ std::unique_ptr<Entry> HostPathEntry::CreateEntryInternal(
     const std::string_view name, uint32_t attributes) {
   auto full_path = host_path_ / xe::to_path(name);
   if (attributes & kFileAttributeDirectory) {
-    if (!std::filesystem::create_directories(full_path)) {
+    std::error_code ec;
+    if (!std::filesystem::create_directories(full_path, ec)) {
       return nullptr;
     }
   } else {
@@ -132,11 +133,11 @@ bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
     return removed >= 1 && removed != static_cast<std::uintmax_t>(-1);
   } else {
     // Skip directories, they we're handled above.
-    if (std::filesystem::is_directory(full_path)) {
+    if (std::filesystem::is_directory(full_path, ec)) {
       return false;
     }
 
-    if (std::filesystem::exists(full_path)) {
+    if (std::filesystem::exists(full_path, ec)) {
       const auto result = std::filesystem::remove(full_path, ec);
       if (ec) {
         XELOGE("{}: Cannot remove file entry. File: {} Error: {}", __func__,
@@ -148,21 +149,27 @@ bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
   }
 }
 
-void HostPathEntry::RenameEntryInternal(
-    const std::vector<std::string_view>& path_parts) {
-  const std::string relative_path = xe::utf8::join_paths(path_parts);
-  const std::string new_host_path_ = xe::utf8::join_paths(
-      xe::path_to_utf8(static_cast<HostPathDevice*>(device_)->host_path()),
-      relative_path);
+bool HostPathEntry::RenameEntryInternal(Entry* new_parent,
+                                        const std::string_view name) {
+  const std::filesystem::path new_host_path =
+      static_cast<HostPathEntry*>(new_parent)->host_path_ / xe::to_path(name);
 
   std::error_code ec;
-  std::filesystem::rename(host_path_, new_host_path_, ec);
+  std::filesystem::rename(host_path_, new_host_path, ec);
   if (ec) {
     XELOGE("RenameEntryInternal: Failed to rename '{}' to '{}': {}",
-           xe::path_to_utf8(host_path_), new_host_path_, ec.message());
-    return;
+           xe::path_to_utf8(host_path_), xe::path_to_utf8(new_host_path),
+           ec.message());
+    return false;
   }
-  host_path_ = new_host_path_;
+  host_path_ = new_host_path;
+  return true;
+}
+
+bool HostPathEntry::is_empty_folder() const {
+  std::error_code ec;
+  const bool empty = std::filesystem::is_empty(host_path_, ec);
+  return ec ? Entry::is_empty_folder() : empty;
 }
 
 void HostPathEntry::update() {

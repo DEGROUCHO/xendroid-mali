@@ -280,6 +280,16 @@ class RenderTargetCache {
   uint32_t GetLastUpdateBoundRenderTargets(
       uint32_t* depth_and_color_formats_out = nullptr) const;
 
+  // Whether the draw writes, without blending, into tiles that its render
+  // target took over from another one in this frame. Left out while its pipeline
+  // is being built, it would leave the contents of that one in the picture:
+  // false colors, black or white for some frames of a new scene. In a pass begun
+  // with depth, which is the scene itself, most of a new scene would wait, so
+  // draws using depth count only in passes begun without it (such as lighting).
+  bool IsLastDrawOverForeignContents(
+      reg::RB_DEPTHCONTROL normalized_depth_control,
+      uint32_t normalized_color_mask) const;
+
  protected:
   // Set on the first rasterized guest draw with the stencil test enabled.
   bool stencil_test_ever_enabled_ = false;
@@ -524,6 +534,16 @@ class RenderTargetCache {
     }
     void ForgetConstant() { constant_mask_ = 0; }
 
+    // The frame when it last got tiles with the contents of other render
+    // targets, and whether a draw without depth or stencil left those for the
+    // next ones to draw over.
+    uint64_t takeover_frame() const { return takeover_frame_; }
+    bool is_composed() const { return is_composed_; }
+    void SetTakeover(uint64_t frame, bool is_composed) {
+      takeover_frame_ = frame;
+      is_composed_ = is_composed;
+    }
+
    protected:
     RenderTarget(RenderTargetKey key) : key_(key) {}
 
@@ -534,6 +554,8 @@ class RenderTargetCache {
     uint32_t constant_end_tiles_ = 0;
     uint32_t constant_word_ = 0;
     uint32_t constant_mask_ = 0;
+    uint64_t takeover_frame_ = UINT64_MAX;
+    bool is_composed_ = false;
   };
 
   struct Transfer {
@@ -1030,6 +1052,9 @@ class RenderTargetCache {
   }
 
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
+
+  // Counts BeginFrame calls, for RenderTarget::takeover_frame.
+  uint64_t takeover_frame_current_ = 0;
 
   // Checks if changing ownership of the range to the specified render target
   // would require transferring data - primarily for barrier placement on the

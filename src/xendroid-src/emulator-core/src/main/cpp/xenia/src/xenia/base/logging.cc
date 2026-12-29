@@ -412,6 +412,9 @@ class Logger {
   void AppendLine(uint32_t thread_id, const char prefix_char,
                   const char* buffer_data, size_t buffer_length,
                   bool terminate = false) {
+    // A longer line would never fit the ring.
+    buffer_length =
+        std::min(buffer_length, kBufferSize / 2 - sizeof(LogLine));
     size_t count = BlockCount(sizeof(LogLine) + buffer_length);
 
     auto range = claim_strategy_.claim(count);
@@ -513,14 +516,25 @@ void logging::IncrementFrameNumber() {
 
 uint32_t logging::internal::GetLogLevel() { return cvars::log_level; }
 
-std::pair<char*, size_t> logging::internal::GetThreadBuffer() {
+XE_FIBER_TLS_ACCESS std::pair<char*, size_t>
+logging::internal::GetThreadBuffer() {
+  // Not a constant: callers must ask again after a fiber switch.
+  __asm__ volatile("" ::: "memory");
   return {thread_log_buffer_, sizeof(thread_log_buffer_)};
 }
 XE_NOALIAS
-void logging::internal::AppendLogLine(LogLevel log_level,
+XE_FIBER_TLS_ACCESS void logging::internal::AppendLogLine(LogLevel log_level,
                                       const char prefix_char, size_t written) {
   if (!logger_ || !ShouldLog(log_level) || !written) {
     return;
+  }
+  if (written > sizeof(thread_log_buffer_)) {
+    // fmt::format_to_n reports the untruncated length: reading that much ran
+    // past the thread's buffer.
+    constexpr std::string_view kTruncated = "... [truncated]\n";
+    written = sizeof(thread_log_buffer_);
+    std::memcpy(thread_log_buffer_ + written - kTruncated.size(),
+                kTruncated.data(), kTruncated.size());
   }
   logger_->AppendLine(xe::threading::current_thread_id(), prefix_char,
                       thread_log_buffer_, written);

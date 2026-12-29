@@ -167,7 +167,7 @@ object SettingsSchema {
             // Emulator-wide: the presenting guest thread sleeps up to its frame slot instead of
             // spinning on the command ring while the limiter stalls the GPU thread.
             b("Video", "guest_swap_pacing", l10n("Heat: sleep, don't spin, at the frame limit", "Calore: dormi, non girare a vuoto, al limite di frame"), true),
-            b("GPU", "framerate_limit_adaptive", l10n("Heat: steady 30 FPS when 60 can't be held", "Calore: 30 FPS stabili quando 60 non si regge"), true),
+            b("GPU", "framerate_limit_adaptive", l10n("Heat: steady 30 FPS when 60 can't be held", "Calore: 30 FPS stabili quando 60 non si regge"), false),
             i("Kernel", "guest_timebase_spin_park_us", l10n("Heat: pause for waiting game threads (µs, 0 = off)", "Calore: pausa per i thread del gioco in attesa (µs, 0 = disattivato)"), 100, 0, 1000),
             i("Kernel", "guest_poll_spin_park_us", l10n("Heat: pause for polling game threads (µs, 0 = off)", "Calore: pausa per i thread del gioco che controllano (µs, 0 = disattivato)"), 100, 0, 1000),
             i("Kernel", "guest_poll_spin_tight_gap_us", l10n("Heat: detect tight polling loops (µs, 0 = off)", "Calore: riconosci i cicli di controllo stretti (µs, 0 = disattivato)"), 12, 0, 60),
@@ -269,7 +269,6 @@ object SettingsSchema {
             b("CPU", "break_condition_truncate", l10n("Truncate breakpoint condition", "Tronca la condizione di breakpoint"), true),
             b("CPU", "clock_source_raw", l10n("Raw clock source", "Sorgente di clock grezza"), false),
             b("CPU", "break_on_unimplemented_instructions", l10n("Break on unimplemented instructions", "Breakpoint su istruzioni non implementate"), true),
-            b("CPU", "break_on_start", l10n("Break on start", "Breakpoint all'avvio"), false),
             b("CPU", "inline_mmio_access", l10n("Inline MMIO access", "Accesso MMIO inline"), true),
             b("CPU", "clock_no_scaling", l10n("Unscaled clock", "Clock senza scala"), false),
             b("CPU", "disable_context_promotion", l10n("Disable context promotion", "Disattiva promozione del contesto"), false),

@@ -200,6 +200,13 @@ class VulkanDevice {
     // Job Manager (Bifrost / Valhall up to G78) rather than Command Stream
     // Frontend GPU - Arm exposes maxDrawIndirectCount == 1 only on Job Manager.
     bool maliJobManager = false;
+    // Dynamic states must be set again after binding a different pipeline.
+    bool maliLosesDynamicState = false;
+    // A discarded fragment still updates the stencil in draws not writing
+    // depth, unless the fragment shader outputs the depth.
+    bool maliDiscardKeepsStencil = false;
+    // Vertex shader outputs copied straight from a uniform buffer are broken.
+    bool maliConstantVaryingBug = false;
 
     // VK_KHR_shader_float_controls (#198, promoted to 1.2)
 

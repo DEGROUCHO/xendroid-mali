@@ -326,12 +326,19 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
   auto& loader_data = xam->loader_data();
   loader_data.launch_flags = flags;
 
-  // A null or empty path means exit to dashboard.
+  // A null path means exit to dashboard, an empty one relaunches the title's
+  // default executable.
   const std::string path = raw_name_ptr ? raw_name_ptr.value() : std::string();
-  if (!path.empty()) {
+  if (raw_name_ptr) {
     loader_data.launch_data_present = true;
 
-    std::filesystem::path host_path = loader_data.host_path;
+    std::filesystem::path host_path = xe::to_path(loader_data.host_path);
+    if (host_path.empty()) {
+      // Only a relaunch fills the loader data in on Android. Without the path
+      // of the running title, the sibling executable asked for was lost and the
+      // same one was launched again, forever.
+      host_path = kernel_state()->emulator()->last_launch_path();
+    }
     std::string launch_path = xe::path_to_utf8(path);
 
     XELOGI("XamLoaderLaunchTitle: original host_path={}, launch_path={}",
@@ -347,9 +354,24 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
     remove_prefix("game:\\");
     remove_prefix("d:\\");
 
-    if (host_path.extension() == ".xex") {
+    if (host_path.extension() == ".xex" && !launch_path.empty()) {
       host_path.remove_filename();
-      host_path = host_path / launch_path;
+      host_path = host_path / xe::to_path(xe::utf8::fix_path_separators(
+                                  launch_path));
+      std::error_code exists_error;
+      if (!std::filesystem::exists(host_path, exists_error)) {
+        // Guest file names are case-insensitive, the host's may not be.
+        const std::string wanted =
+            xe::utf8::lower_ascii(xe::path_to_utf8(host_path.filename()));
+        for (const auto& entry : std::filesystem::directory_iterator(
+                 host_path.parent_path(), exists_error)) {
+          if (xe::utf8::lower_ascii(
+                  xe::path_to_utf8(entry.path().filename())) == wanted) {
+            host_path = entry.path();
+            break;
+          }
+        }
+      }
       launch_path = "";
     }
 
@@ -463,7 +485,7 @@ uint32_t XamAllocImpl(uint32_t flags, uint32_t size,
   uint32_t ptr = kernel_state()->memory()->SystemHeapAlloc(size);
   *out_ptr = ptr;
 
-  return X_ERROR_SUCCESS;
+  return ptr ? X_ERROR_SUCCESS : 0x8007000E;
 }
 
 dword_result_t XamAlloc_entry(dword_t flags, dword_t size, lpdword_t out_ptr) {
@@ -913,6 +935,180 @@ dword_result_t XamLookupCommonStringByIndex_entry(dword_t string_index) {
   return 0;
 }
 DECLARE_XAM_EXPORT1(XamLookupCommonStringByIndex, kNone, kImplemented);
+
+dword_result_t XamUpdateGetBaseSystemVersion_entry() {
+  return kBaseKernelBuildVersion;
+}
+DECLARE_XAM_EXPORT1(XamUpdateGetBaseSystemVersion, kNone, kStub);
+
+dword_result_t XamUpdateGetCurrentSystemVersion_entry() {
+  return kBaseKernelBuildVersion;
+}
+DECLARE_XAM_EXPORT1(XamUpdateGetCurrentSystemVersion, kNone, kStub);
+
+dword_result_t XCustomGetCurrentGamercard_entry(lpdword_t user_index_ptr,
+                                                lpqword_t xuid_ptr) {
+  if (!user_index_ptr || !xuid_ptr) {
+    return 0;
+  }
+  *user_index_ptr = 0;
+  *xuid_ptr = 0;
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XCustomGetCurrentGamercard, kNone, kStub);
+
+dword_result_t XCustomGetLastActionPressEx_entry(lpdword_t user_index_ptr,
+                                                 lpdword_t action_id_ptr,
+                                                 lpqword_t xuid_ptr,
+                                                 lpvoid_t payload,
+                                                 lpword_t payload_size_ptr) {
+  if (user_index_ptr) {
+    *user_index_ptr = 0;
+  }
+  if (action_id_ptr) {
+    *action_id_ptr = 0;
+  }
+  if (xuid_ptr) {
+    *xuid_ptr = 0;
+  }
+  if (payload && payload_size_ptr) {
+    *payload_size_ptr = 0;
+  }
+  return 0xE8;  // ERROR_NO_DATA
+}
+DECLARE_XAM_EXPORT1(XCustomGetLastActionPressEx, kNone, kStub);
+
+dword_result_t XCustomSetDynamicActions_entry(dword_t user_index, qword_t xuid,
+                                              lpvoid_t actions,
+                                              word_t action_count) {
+  if (action_count > 3) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT2(XCustomSetDynamicActions, kNone, kStub, kHighFrequency);
+
+void XCustomUnregisterDynamicActions_entry() {}
+DECLARE_XAM_EXPORT1(XCustomUnregisterDynamicActions, kNone, kStub);
+
+dword_result_t XamGetCurrentDemand_entry(lpdword_t first_ptr,
+                                         lpdword_t second_ptr) {
+  if (first_ptr) {
+    *first_ptr = 0xFE;
+  }
+  if (second_ptr) {
+    *second_ptr = 0;
+  }
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamGetCurrentDemand, kNone, kImplemented);
+
+dword_result_t XamLogLocalizationEtx_entry(dword_t error_code, dword_t unk) {
+  if (error_code == 0x80300034) {
+    // uses second unk for some function
+    return X_ERROR_SUCCESS;
+  } else if (error_code == 0x80300035) {
+    // uses second unk for some function
+    return X_ERROR_SUCCESS;
+  }
+  return X_E_NOT_IMPLEMENTED;
+}
+DECLARE_XAM_EXPORT1(XamLogLocalizationEtx, kNone, kStub);
+
+dword_result_t XamGetLiveHiveValueA_entry(
+    lpstring_t feature_name, lpstring_t value_ptr, dword_t value_buffer_size,
+    int_t unk, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // See Netplay
+  X_RESULT result = 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
+  if (!feature_name || !value_ptr || !value_buffer_size) {
+    result = X_E_INVALIDARG;
+  }
+
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    return X_ERROR_IO_PENDING;
+  } else {
+    return result;
+  }
+}
+DECLARE_XAM_EXPORT1(XamGetLiveHiveValueA, kMisc, kStub);
+
+dword_result_t XamGetLiveHiveValueW_entry(
+    lpu16string_t feature_name, lpu16string_t value_ptr,
+    dword_t value_buffer_size, int_t unk,
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // See Netplay
+  X_RESULT result = 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
+  if (!feature_name || !value_ptr || !value_buffer_size) {
+    result = X_E_INVALIDARG;
+  }
+
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    return X_ERROR_IO_PENDING;
+  } else {
+    return result;
+  }
+}
+DECLARE_XAM_EXPORT1(XamGetLiveHiveValueW, kMisc, kStub);
+
+dword_result_t XamQueryLiveHiveA_entry(
+    lpstring_t feature_name, lpstring_t value_ptr, dword_t value_buffer_size,
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // See Netplay, create shared function for both XamQueryLiveHiveA and
+  // XamGetLiveHiveValueA
+  X_RESULT extended_error = 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
+  if (!feature_name || !value_ptr || !value_buffer_size) {
+    extended_error = X_E_INVALIDARG;
+  }
+
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediateEx(
+        overlapped_ptr, X_STATUS_SUCCESS, extended_error, 0);
+    return 0x8000000A;  // E_PENDING
+  } else {
+    return extended_error;
+  }
+}
+DECLARE_XAM_EXPORT1(XamQueryLiveHiveA, kMisc, kStub);
+
+void XamWebInstrumentationCreateReport_entry(lpstring_t name,
+                                             lpdword_t report_ptr) {
+  if (report_ptr) {
+    *report_ptr = 0;
+  }
+}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationCreateReport, kMisc, kStub);
+
+void XamWebInstrumentationDestroyReport_entry(lpdword_t report_ptr) {}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationDestroyReport, kMisc, kStub);
+
+void XamWebInstrumentationSendReport_entry(dword_t report) {}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationSendReport, kMisc, kStub);
+
+void XamWebInstrumentationSetUserVar_entry(dword_t report, dword_t var,
+                                           lpvoid_t value) {}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationSetUserVar, kMisc, kStub);
+
+dword_result_t XamLoaderGetPriorTitleId_entry() { return 0; }
+DECLARE_XAM_EXPORT1(XamLoaderGetPriorTitleId, kNone, kSketchy);
+
+void XamGetConsoleFriendlyName_entry(pointer_t<char16_t> name_ptr) {
+  if (!name_ptr) {
+    return;
+  }
+  xe::string_util::copy_and_swap_truncating(
+      name_ptr, std::u16string_view(u"Xbox 360"), 16);
+}
+DECLARE_XAM_EXPORT1(XamGetConsoleFriendlyName, kNone, kStub);
+
+// No title service is reachable.
+dword_result_t XamGetServiceEndpoint_entry(
+    lpstring_t service_name, lpstring_t endpoint_ptr, dword_t endpoint_size,
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  return X_ERROR_NOT_FOUND;
+}
+DECLARE_XAM_EXPORT1(XamGetServiceEndpoint, kNetworking, kStub);
 
 }  // namespace xam
 }  // namespace kernel

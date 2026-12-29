@@ -1,5 +1,6 @@
 package xendroid.compose.updater
 
+import xendroid.compose.ui.about.DonateNote
 import xendroid.compose.l10n
 
 import android.content.Context
@@ -50,10 +51,6 @@ sealed class UpdateResult {
     data class Latest(
         val commitHash: String
     ) : UpdateResult()
-
-     data class Cooldown(
-        val remainingMillis: Long
-    ) : UpdateResult()
 }
 
 interface GithubApi {
@@ -65,20 +62,29 @@ interface GithubApi {
 
 private const val PREFS_NAME = "updater"
 private const val KEY_LAST_CHECK = "last_update_check"
-private const val UPDATE_INTERVAL = 5 * 60 * 1000L
+private const val UPDATE_INTERVAL = 24 * 60 * 60 * 1000L
 
-fun getRemainingCooldown(context: Context): Long {
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-    val lastCheck = prefs.getLong(KEY_LAST_CHECK, 0L)
-    val now = System.currentTimeMillis()
-
-    return (UPDATE_INTERVAL - (now - lastCheck)).coerceAtLeast(0L)
+/** The check made by itself when the app opens: once a day. The menu entry always checks. */
+fun shouldCheckForUpdates(context: Context): Boolean {
+    val lastCheck = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .getLong(KEY_LAST_CHECK, 0L)
+    // A clock moved back must not silence the check for good.
+    return System.currentTimeMillis() - lastCheck !in 0 until UPDATE_INTERVAL
 }
 
-fun shouldCheckForUpdates(context: Context): Boolean {
-    // Custom performance build: never auto-prompt; an upstream update would
-    // replace it. Manual check from the library menu still works.
+/** Pure: is release [tag] (1.0.5) newer than the installed [current] (1.0.4)? A development
+ *  build is not numbered like a release and is never replaced by one. */
+fun isNewerRelease(tag: String, current: String): Boolean {
+    fun parts(v: String): List<Int>? {
+        val numbers = v.trim().removePrefix("v").split('.').map { it.toIntOrNull() }
+        return if (null in numbers) null else numbers.filterNotNull()
+    }
+    val a = parts(tag) ?: return false
+    val b = parts(current) ?: return false
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val d = a.getOrElse(i) { 0 }.compareTo(b.getOrElse(i) { 0 })
+        if (d != 0) return d > 0
+    }
     return false
 }
 
@@ -124,7 +130,7 @@ suspend fun checkForUpdates(): UpdateResult {
 
     Log.d("Updater", "Latest: $latestHash")
 
-    return if (currentHash != latestHash) {
+    return if (isNewerRelease(latestHash, currentHash)) {
         UpdateResult.Available(release)
     } else {
         UpdateResult.Latest(currentHash)
@@ -156,8 +162,10 @@ fun UpdateDialog(
         },
 
         text = {
+           Column {
            Column(
             modifier = Modifier
+            .weight(1f, fill = false)
             .heightIn(max = 400.dp)
             .verticalScroll(rememberScrollState())
             ) {
@@ -194,8 +202,11 @@ fun UpdateDialog(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    l10n("Otherwise you will be asked again in 5 minutes (avoids API request limit problems).", "Altrimenti ti verrà chiesto di nuovo tra 5 minuti (evita problemi di limite delle richieste API).")
+                    l10n("Otherwise you will be asked again tomorrow.", "Altrimenti ti verrà chiesto di nuovo domani.")
                 )
+            }
+            // Below the scrolling notes, so a long list of changes never hides it.
+            DonateNote(l10n("Updates are free. A donation helps make the next ones.", "Gli aggiornamenti sono gratis. Una donazione aiuta a fare i prossimi."))
             }
         },
 
@@ -238,42 +249,18 @@ fun LatestVersionDialog(
         },
 
         text = {
-            Text(
-                l10n("You have the latest version: $commitHash", "Hai l'ultima versione: $commitHash")
-            )
+            Column {
+                Text(
+                    l10n("You have the latest version: $commitHash", "Hai l'ultima versione: $commitHash")
+                )
+                DonateNote(l10n("Updates are free. A donation helps make the next ones.", "Gli aggiornamenti sono gratis. Una donazione aiuta a fare i prossimi."))
+            }
         },
 
         confirmButton = {
             TextButton(
                 onClick = onDismiss
             ) {
-                Text("OK")
-            }
-        }
-    )
-}
-
-@Composable
-fun CooldownDialog(
-    remainingMillis: Long,
-    onDismiss: () -> Unit
-) {
-    val minutes = remainingMillis / 1000 / 60
-    val seconds = (remainingMillis / 1000) % 60
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(l10n("Update check paused", "Controllo in pausa"))
-        },
-        text = {
-            Text(
-                l10n("Update checks are paused.\n\n", "Il controllo degli aggiornamenti è in pausa.\n\n") +
-                l10n("You can check again in ${minutes}m ${seconds}s.", "Puoi controllare di nuovo tra ${minutes}m ${seconds}s.")
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
                 Text("OK")
             }
         }

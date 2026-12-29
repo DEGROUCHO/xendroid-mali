@@ -63,9 +63,12 @@ XObject::~XObject() {
     uint32_t header_addr = guest_object_ptr_ - sizeof(X_OBJECT_HEADER);
     auto header = memory()->TranslateVirtual<X_OBJECT_HEADER*>(header_addr);
 
-    // Free the object creation info
-    if (header->object_type_ptr) {
-      memory()->SystemHeapFree(header->object_type_ptr);
+    // Free the object type, unless it's one of the exported ones
+    const uint32_t type_ptr = header->object_type_ptr;
+    const uint32_t globals = kernel_state_->GetKernelGuestGlobals();
+    if (type_ptr && (type_ptr < globals ||
+                     type_ptr >= globals + sizeof(KernelGuestGlobals))) {
+      memory()->SystemHeapFree(type_ptr);
     }
 
     memory()->SystemHeapFree(header_addr - kGuestObjectPrePad);
@@ -121,6 +124,9 @@ X_STATUS XObject::Delete() {
 bool XObject::SaveObject(ByteStream* stream) {
   stream->Write<uint32_t>(allocated_guest_object_);
   stream->Write<uint32_t>(guest_object_ptr_);
+  // The layout is fixed by ObjectPayloadHeader (snapshot/kernel_format.h) and
+  // by the states already saved: the recorded guest type stays out of it, and a
+  // restored object is compared by its host type.
 
   stream->Write(uint32_t(handles_.size()));
   stream->Write(&handles_[0], handles_.size() * sizeof(X_HANDLE));
@@ -144,6 +150,18 @@ bool XObject::RestoreObject(ByteStream* stream) {
   }
 
   return true;
+}
+
+void XObject::SetNativeType() {
+  // Use the host object type for these objects.
+  if (allocated_guest_object_) {
+    return;
+  }
+
+  auto header = memory()->TranslateVirtual<X_OBJECT_HEADER*>(
+      guest_object_ptr_ - sizeof(X_OBJECT_HEADER));
+
+  guest_object_type_ptr_.store(header->object_type_ptr);
 }
 
 object_ref<XObject> XObject::Restore(KernelState* kernel_state, Type type,
@@ -281,12 +299,6 @@ X_STATUS CooperativeWait(GuestScheduler* scheduler, X_KTHREAD* kthread,
                          XObject* wait_object, bool alertable,
                          uint64_t deadline_ms, PollFn&& poll) {
   while (true) {
-    // Alertable waits return on a queued user APC (the cooperative equivalent
-    // of a host alertable-wait wake), then the caller runs xeProcessUserApcs.
-    if (alertable && XThread::GetCurrentThread()->HasPendingUserApc()) {
-      WaitExit(kthread, X_STATUS_USER_APC);
-      return X_STATUS_USER_APC;
-    }
     // Sampled before polling, so a signal landing after a failed poll changes
     // the epoch and the re-poll is not skipped.
     // Sampled before polling, so a signal landing after a failed poll changes
@@ -302,6 +314,14 @@ X_STATUS CooperativeWait(GuestScheduler* scheduler, X_KTHREAD* kthread,
     if (resolved) {
       WaitExit(kthread, *resolved);
       return *resolved;
+    }
+    // An alertable wait the objects don't satisfy returns on a queued user APC
+    // (the cooperative equivalent of a host alertable-wait wake), then the
+    // caller runs xeProcessUserApcs. Signalled objects satisfy the wait first
+    // and leave the APC queued.
+    if (alertable && XThread::GetCurrentThread()->HasPendingUserApc()) {
+      WaitExit(kthread, X_STATUS_USER_APC);
+      return X_STATUS_USER_APC;
     }
     if (deadline_ms != 0 &&
         (deadline_ms == kCooperativeDeadlinePassed ||
@@ -602,6 +622,9 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
     auto* scheduler = wait_object->kernel_state()->guest_scheduler();
     auto* self = XThread::GetCurrentThread();
     X_KTHREAD* kthread = WaitEnter(wait_reason, processor_mode, alertable);
+    // Taken before the signal: whoever it wakes may set and reset the object
+    // waited on before this thread gets to wait.
+    const uint32_t entry_pulse_epoch = wait_object->cooperative_pulse_epoch();
     X_STATUS signal_status = SignalObjectCooperatively(signal_object);
     if (XFAILED(signal_status)) {
       WaitExit(kthread, signal_status);
@@ -612,7 +635,6 @@ X_STATUS XObject::SignalAndWait(XObject* signal_object, XObject* wait_object,
         opt_timeout ? Clock::ScaleGuestDurationMillis(
                           TimeoutTicksToMs(*opt_timeout))
                     : 0);
-    const uint32_t entry_pulse_epoch = wait_object->cooperative_pulse_epoch();
     wait_object->EnterCooperativeWait(self);  // FIFO fairness for semaphores
     X_STATUS status = CooperativeWait(
         scheduler, kthread, wait_object, alertable != 0, deadline_ms,
@@ -932,11 +954,16 @@ uint8_t* XObject::CreateNative(uint32_t size) {
 
   auto header = memory()->TranslateVirtual<X_OBJECT_HEADER*>(header_addr);
 
-  auto object_type = memory()->SystemHeapAlloc(sizeof(X_OBJECT_TYPE));
-  if (object_type) {
-    // Set it up in the header.
-    // Some kernel method is accessing this struct and dereferencing a member
-    // @ offset 0x14
+  // The header points at the exported type, ExEventObjectType and the rest,
+  // as a title comparing them expects. A type with no export gets a blank one
+  // of its own, as some kernel method reads a member at 0x14.
+  auto& object_types =
+      kernel_state_->host_object_type_enum_to_guest_object_type_ptr_;
+  auto it = object_types.find(type_);
+  if (it != object_types.end()) {
+    header->object_type_ptr = it->second;
+  } else if (auto object_type =
+                 memory()->SystemHeapAlloc(sizeof(X_OBJECT_TYPE))) {
     header->object_type_ptr = object_type;
   }
 

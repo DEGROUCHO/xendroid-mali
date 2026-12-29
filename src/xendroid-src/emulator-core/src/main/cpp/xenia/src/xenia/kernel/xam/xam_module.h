@@ -13,6 +13,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <unordered_map>
 
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/kernel/kernel_module.h"
@@ -50,10 +51,18 @@ class XamModule : public KernelModule {
   void CleanupXNet(bool wsa);
   StartupParams xnet_startup_params();
 
+  // Blocks XNet hands the title for it to release.
+  enum class XNetBlock { kQos, kDns };
+  void AddXNetBlock(XNetBlock kind, uint32_t guest_address);
+  // Forgets a block, false when the title got no block of |kind| there.
+  bool RemoveXNetBlock(XNetBlock kind, uint32_t guest_address);
+
  private:
   LoaderData loader_data_;
 
   std::mutex xnet_mutex_;
+  std::mutex xnet_blocks_mutex_;
+  std::unordered_map<uint32_t, XNetBlock> xnet_blocks_;
   uint32_t xnet_starts_ = 0, wsa_starts_ = 0;
   StartupParams xnet_startup_params_ = NormalizeStartupParams({});
 };

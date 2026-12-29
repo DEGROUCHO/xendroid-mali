@@ -463,6 +463,22 @@ object_ref<XModule> KernelState::GetModule(const std::string_view name,
   return nullptr;
 }
 
+object_ref<UserModule> KernelState::GetUserModuleForAddress(uint32_t address) {
+  auto global_lock = global_critical_region_.Acquire();
+  for (auto& user_module : user_modules_) {
+    if (!user_module->is_xex()) {
+      continue;
+    }
+    auto xex_module = user_module->xex_module();
+    const uint32_t base_address = xex_module->base_address();
+    if (address >= base_address &&
+        address - base_address < xex_module->image_size()) {
+      return retain_object(user_module.get());
+    }
+  }
+  return nullptr;
+}
+
 object_ref<XThread> KernelState::LaunchModule(object_ref<UserModule> module) {
   if (!module->is_executable()) {
     return nullptr;
@@ -1129,13 +1145,17 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
     listener->EnqueueNotification(kXNotificationLiveLinkStateChanged, 0);
   }
 
+  // The first music player listener starts with its state and controller,
+  // without being signaled.
   if (!has_notified_xmp_startup_ && listener->mask() & kXNotifyXmp) {
     has_notified_xmp_startup_ = true;
-    // Playback state is idle until the media player broadcasts a transition
-    // of its own, so only the controller is worth priming.
+    auto media_player = emulator()->audio_media_player();
     listener->EnqueueNotification(
-        kXNotificationXmpPlaybackControllerChanged,
-        emulator()->audio_media_player()->IsTitleInPlaybackControl());
+        kXNotificationXmpStateChanged,
+        media_player->GetState() != xam::apps::XmpApp::State::kIdle, false);
+    listener->EnqueueNotification(kXNotificationXmpPlaybackControllerChanged,
+                                  media_player->IsTitleInPlaybackControl(),
+                                  false);
   }
 }
 
@@ -1753,6 +1773,9 @@ void KernelState::InitializeKernelGuestGlobals() {
       {XObject::Type::Mutant,
        kernel_guest_globals_ +
            offsetof32(KernelGuestGlobals, ExMutantObjectType)},
+      {XObject::Type::Timer,
+       kernel_guest_globals_ +
+           offsetof32(KernelGuestGlobals, ExTimerObjectType)},
       {XObject::Type::Device,
        kernel_guest_globals_ +
            offsetof32(KernelGuestGlobals, IoDeviceObjectType)}};

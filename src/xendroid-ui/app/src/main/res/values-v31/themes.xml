@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.xendroidCompose" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FF050B05</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">#FF050B05</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_ring</item>
+    </style>
+</resources>

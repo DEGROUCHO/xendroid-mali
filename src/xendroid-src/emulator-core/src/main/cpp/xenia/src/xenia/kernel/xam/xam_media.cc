@@ -98,6 +98,19 @@ DECLARE_XAM_EXPORT1(XamLoadExtraAVCodecs2, kNone, kStub);
 void XamUnloadExtraAVCodecs2_entry() {}
 DECLARE_XAM_EXPORT1(XamUnloadExtraAVCodecs2, kNone, kStub);
 
+// Captions are off and the title keeps its own style.
+dword_result_t XamGetClosedCaptioningState_entry() { return 0; }
+DECLARE_XAM_EXPORT1(XamGetClosedCaptioningState, kNone, kStub);
+
+dword_result_t XamGetClosedCaptioningSettings_entry(lpdword_t settings_ptr) {
+  if (!settings_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  *settings_ptr = 0;
+  return X_ERROR_NOT_FOUND;
+}
+DECLARE_XAM_EXPORT1(XamGetClosedCaptioningSettings, kNone, kStub);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

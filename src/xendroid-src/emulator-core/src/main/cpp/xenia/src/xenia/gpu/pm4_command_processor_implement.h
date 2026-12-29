@@ -108,6 +108,9 @@ void COMMAND_PROCESSOR::ExecuteIndirectBuffer(uint32_t ptr,
     // chiplets l3
     reader_.BeginPrefetchedRead<swcache::PrefetchTag::Level2>(
         COMMAND_PROCESSOR::GetCurrentRingReadCount());
+    // Nothing is executed once the worker is stopping. That cuts a
+    // WAIT_REG_MEM short and the commands after one rely on what it waited
+    // for.
     do {
       if (COMMAND_PROCESSOR::ExecutePacket()) {
         continue;
@@ -117,7 +120,7 @@ void COMMAND_PROCESSOR::ExecuteIndirectBuffer(uint32_t ptr,
         assert_always();
         break;
       }
-    } while (reader_.read_count());
+    } while (reader_.read_count() && worker_running_);
 
     trace_writer_.WriteIndirectBufferEnd();
     reader_ = old_reader;
@@ -353,7 +356,12 @@ void COMMAND_PROCESSOR::DisassembleCurrentPacket() XE_RESTRICT {
   logger.submit('d');
 }
 bool COMMAND_PROCESSOR::ExecutePacket() {
-  ServiceMemoryRequests();
+  // While a request only waits for the GPU, a look every few packets is enough
+  // (reading the counter for each one was 4% of this thread).
+  if (!COMMAND_PROCESSOR::AreMemoryRequestsAwaiting() ||
+      !(++COMMAND_PROCESSOR::memory_request_poll_packet_ & 15)) {
+    COMMAND_PROCESSOR::ServiceMemoryRequests();
+  }
 #if XE_ENABLE_PM4_DISASM == 1
   if (cvars::disassemble_pm4 && logging::ShouldLog(LogLevel::Debug)) {
     COMMAND_PROCESSOR::DisassembleCurrentPacket();
@@ -395,8 +403,7 @@ bool COMMAND_PROCESSOR::ExecutePacket() {
   }
   else {
   handle_bad_packet:
-    trace_writer_.WritePacketStart(COMMAND_PROCESSOR::GuestReadPtrOffset(-4),
-                                   1);
+    TracePacketStart(1);
     trace_writer_.WritePacketEnd();
     return true;
   }
@@ -423,8 +430,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType0(uint32_t packet) XE_RESTRICT {
 
   if (COMMAND_PROCESSOR::GetCurrentRingReadCount() >=
       count * sizeof(uint32_t)) {
-    trace_writer_.WritePacketStart(COMMAND_PROCESSOR::GuestReadPtrOffset(-4),
-                                   1 + count);
+    TracePacketStart(1 + count);
 
     uint32_t base_index = (packet & 0x7FFF);
     uint32_t write_one_reg = (packet >> 15) & 0x1;
@@ -447,7 +453,7 @@ XE_NOINLINE
 bool COMMAND_PROCESSOR::ExecutePacketType1(uint32_t packet) XE_RESTRICT {
   // Type-1 packet.
   // Contains two registers of data. Type-0 should be more common.
-  trace_writer_.WritePacketStart(COMMAND_PROCESSOR::GuestReadPtrOffset(-4), 3);
+  TracePacketStart(3);
   uint32_t reg_index_1 = packet & 0x7FF;
   uint32_t reg_index_2 = (packet >> 11) & 0x7FF;
   uint32_t reg_data_1 = reader_.ReadAndSwap<uint32_t>();
@@ -461,7 +467,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType1(uint32_t packet) XE_RESTRICT {
 bool COMMAND_PROCESSOR::ExecutePacketType2(uint32_t packet) XE_RESTRICT {
   // Type-2 packet.
   // No-op. Do nothing.
-  trace_writer_.WritePacketStart(COMMAND_PROCESSOR::GuestReadPtrOffset(-4), 1);
+  TracePacketStart(1);
   trace_writer_.WritePacketEnd();
   return true;
 }
@@ -493,13 +499,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
   if (COMMAND_PROCESSOR::GetCurrentRingReadCount() >=
       count * sizeof(uint32_t)) {
     // To handle nesting behavior when tracing we special case indirect buffers.
-    if (opcode == PM4_INDIRECT_BUFFER) {
-      trace_writer_.WritePacketStart(COMMAND_PROCESSOR::GuestReadPtrOffset(-4),
-                                     2);
-    } else {
-      trace_writer_.WritePacketStart(COMMAND_PROCESSOR::GuestReadPtrOffset(-4),
-                                     1 + count);
-    }
+    TracePacketStart(opcode == PM4_INDIRECT_BUFFER ? 2 : 1 + count);
 
     if (COMMAND_PROCESSOR::pm4_trace_active_) {
       COMMAND_PROCESSOR::Pm4TraceLog(opcode, count, (packet & 1) != 0);
@@ -516,7 +516,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
         // INDIRECT_BUFFERs carry whole per-bin command lists, and running
         // them unconditionally misrenders every tiling title.
         if (opcode == PM4_MEM_WRITE || opcode == PM4_INTERRUPT ||
-            opcode == PM4_EVENT_WRITE || opcode == PM4_EVENT_WRITE_SHD) {
+            opcode == PM4_EVENT_WRITE || opcode == PM4_EVENT_WRITE_SHD ||
+            opcode == PM4_EVENT_WRITE_CFL) {
           static std::atomic<uint32_t> predicated_sync_log_budget{50};
           if (predicated_sync_log_budget.load() > 0 &&
               predicated_sync_log_budget-- > 0) {
@@ -588,6 +589,8 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
             COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE(packet, count);
         break;
       case PM4_EVENT_WRITE_SHD:
+      // Cache flush done event. Same initiator/address/value layout as SHD.
+      case PM4_EVENT_WRITE_CFL:
         XE_DRAW_CENSUS_BARRIER();
         result = COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_SHD(packet,
                                                                        count);
@@ -683,8 +686,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
       } break;
       case PM4_SET_BIN_MASK: {
         assert_true(count == 2);
-        uint64_t val_hi = reader_.ReadAndSwap<uint32_t>();
+        // The low dword comes first.
         uint64_t val_lo = reader_.ReadAndSwap<uint32_t>();
+        uint64_t val_hi = reader_.ReadAndSwap<uint32_t>();
         if (COMMAND_PROCESSOR::debug_markers_enabled()) {
           COMMAND_PROCESSOR::InsertDebugMarker("PM4_SET_BIN_MASK: 0x%08X%08X",
                                                uint32_t(val_hi),
@@ -695,8 +699,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
       } break;
       case PM4_SET_BIN_SELECT: {
         assert_true(count == 2);
-        uint64_t val_hi = reader_.ReadAndSwap<uint32_t>();
+        // The low dword comes first.
         uint64_t val_lo = reader_.ReadAndSwap<uint32_t>();
+        uint64_t val_hi = reader_.ReadAndSwap<uint32_t>();
         if (COMMAND_PROCESSOR::debug_markers_enabled()) {
           COMMAND_PROCESSOR::InsertDebugMarker("PM4_SET_BIN_SELECT: 0x%08X%08X",
                                                uint32_t(val_hi),
@@ -1018,7 +1023,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       if (wait >= 0x100) {
         cp_wait_stats::FenceSiteScope fence_site(cp_wait_stats::kFenceRegMem);
         PrepareForWait();
-        if (cvars::guest_display_refresh_cap && cvars::cp_wait_reg_mem_poll_us) {
+        if (AreMemoryRequestsAwaiting()) {
+          xe::threading::Sleep(std::chrono::microseconds(50));
+        } else if (cvars::guest_display_refresh_cap &&
+                   cvars::cp_wait_reg_mem_poll_us) {
           // Fine polling: memory written by a guest thread, not the counter.
           xe::threading::Sleep(
               std::chrono::microseconds(cvars::cp_wait_reg_mem_poll_us));
@@ -1032,11 +1040,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
         // Unlimited vblank mode (guest_display_refresh_cap=false) - spin since
         // counter updates rapidly
         ReturnFromWait();
-
-        if (!worker_running_) {
-          // Short-circuited exit.
-          return false;
-        }
+      }
+      if (!worker_running_) {
+        // Short-circuited exit.
+        return false;
       }
     }
   } while (!matched);
@@ -1229,6 +1236,9 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE(
 
   // Writeback initiator.
   COMMAND_PROCESSOR::WriteEventInitiator(event_type);
+  if (event_type == xenos::SCREEN_EXT_INIT) {
+    screen_extents_drawn_ = false;
+  }
   if (count == 1) {
     // Just an event flag? Where does this write?
   } else if (count == 3) {
@@ -1302,6 +1312,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_SHD(
   auto endianness = static_cast<xenos::Endian>(address & 0x3);
   address &= ~0x3;
   data_value = GpuSwap(data_value, endianness);
+  uint32_t write_physical_address = address;
   uint8_t* write_destination = memory_->TranslatePhysical(address);
   if (address > 0x1FFFFFFF) {
     uint32_t writeback_base =
@@ -1309,10 +1320,13 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_SHD(
     uint32_t writeback_size = register_file_->values[XE_GPU_REG_WRITEBACK_SIZE];
     uint32_t writeback_offset = address - writeback_base;
     // check whether the guest has written writeback base. if they haven't, skip
-    // the offset check
-    if (writeback_base != 0 && writeback_offset < writeback_size) {
+    // the offset check. The 0x7F window maps the first 16 MiB of physical
+    // memory so the offset is also the physical address written.
+    if (writeback_base != 0 && writeback_offset < writeback_size &&
+        writeback_offset < 0x01000000) {
       write_destination =
           memory_->TranslateVirtual(0x7F000000 + writeback_offset);
+      write_physical_address = writeback_offset;
     }
   }
   if (!COMMAND_PROCESSOR::DeferGuestFenceWrite(write_destination,
@@ -1320,7 +1334,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_SHD(
     xe::store(write_destination, data_value);
     xe::threading::BumpGuestWakeGeneration();
   }
-  trace_writer_.WriteMemoryWrite(CpuToGpu(address), 4);
+  trace_writer_.WriteMemoryWrite(CpuToGpu(write_physical_address), 4);
   return true;
 }
 
@@ -1342,31 +1356,37 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_EVENT_WRITE_EXT(
   auto endianness = static_cast<xenos::Endian>(address & 0x3);
   address &= ~0x3;
 
-  // Let us hope we can fake this.
-  // This callback tells the driver the xy coordinates affected by a previous
-  // drawcall.
+  // The box, in 8-pixel units, of the primitives drawn since the last
+  // SCREEN_EXT_INIT: min x, max x, min y, max y, min z, max z as little-endian
+  // 16-bit values swapped by the address's endianness. With no draw since INIT
+  // it's the empty box INIT sets. Primitive positions aren't known here, so any
+  // draw reports the whole screen. The z range is the empty one either way.
   // https://www.google.com/patents/US20060055701
-  uint16_t extents[] = {
-      byte_swap<unsigned short>(0 >> 3),  // min x
-      byte_swap<unsigned short>(xenos::kTexture2DCubeMaxWidthHeight >>
-                                3),       // max x
-      byte_swap<unsigned short>(0 >> 3),  // min y
-      // Untiling: the draw is reported inside the first strip only, the
-      // guest then masks it out of the other strips (drawn once, full
-      // height, by the first).
-      byte_swap<unsigned short>(
-          cvars::gpu_untile_predicated_tiling
-              ? 1
-              : (xenos::kTexture2DCubeMaxWidthHeight >> 3)),  // max y
-      byte_swap<unsigned short>(0),  // min z
-      byte_swap<unsigned short>(1),  // max z
-  };
-  assert_true(endianness == xenos::Endian::k8in16);
+  uint16_t extents[6];
+  if (screen_extents_drawn_) {
+    extents[0] = 0;
+    extents[1] = xenos::kTexture2DCubeMaxWidthHeight >> 3;
+    extents[2] = 0;
+    // Untiling: the draw is reported inside the first strip only, the guest
+    // then masks it out of the other strips (drawn once, full height, by the
+    // first).
+    extents[3] = (cvars::gpu_untile_predicated_tiling && !untile_unsupported_)
+                     ? 1
+                     : (xenos::kTexture2DCubeMaxWidthHeight >> 3);
+  } else {
+    extents[0] = 0x3FF;
+    extents[1] = 0;
+    extents[2] = 0x3FF;
+    extents[3] = 0;
+  }
+  extents[4] = 0x7FF;
+  extents[5] = 0;
 
-  uint16_t* destination = (uint16_t*)memory_->TranslatePhysical(address);
-
-  for (unsigned i = 0; i < 6; ++i) {
-    destination[i] = extents[i];
+  uint32_t* destination = (uint32_t*)memory_->TranslatePhysical(address);
+  for (uint32_t i = 0; i < 3; ++i) {
+    destination[i] =
+        GpuSwap(uint32_t(extents[i * 2]) | (uint32_t(extents[i * 2 + 1]) << 16),
+                endianness);
   }
 
   trace_writer_.WriteMemoryWrite(CpuToGpu(address), sizeof(extents));
@@ -1580,6 +1600,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3Draw(
   // Skip to the next command, for example, if there are immediate indexes that
   // we don't support yet.
   reader_.AdvanceRead(count_remaining * sizeof(uint32_t));
+
+  // Even a draw that is dropped below counts: an empty box would make the title
+  // leave its geometry out.
+  screen_extents_drawn_ = true;
 
   if (draw_succeeded) {
     auto viz_query = register_file_->Get<reg::PA_SC_VIZ_QUERY>();
@@ -2027,7 +2051,7 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
         xe::threading::BumpGuestWakeGeneration();
       }
     }
-  } while (reader_.read_count());
+  } while (reader_.read_count() && worker_running_);
 
   XE_DRAW_CENSUS_BARRIER();
   COMMAND_PROCESSOR::OnPrimaryBufferEnd();

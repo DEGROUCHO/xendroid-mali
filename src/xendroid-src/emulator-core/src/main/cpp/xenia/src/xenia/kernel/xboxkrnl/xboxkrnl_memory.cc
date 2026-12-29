@@ -32,7 +32,8 @@ uint32_t ToXdkProtectFlags(uint32_t protect) {
     result = X_PAGE_NOACCESS;
   } else if ((protect & kMemoryProtectRead) &&
              !(protect & kMemoryProtectWrite)) {
-    result = X_PAGE_READONLY;
+    // A page made read-only reports PAGE_USER_READONLY too.
+    result = X_PAGE_READONLY | X_PAGE_USER_READONLY;
   } else {
     result = X_PAGE_READWRITE;
   }
@@ -60,6 +61,26 @@ uint32_t FromXdkProtectFlags(uint32_t protect) {
     result |= kMemoryProtectWriteCombine;
   }
   return result;
+}
+
+// The runs of a range that hold no committed pages.
+static std::vector<std::pair<uint32_t, uint32_t>> UncommittedRuns(
+    BaseHeap* heap, uint32_t address, uint32_t size) {
+  std::vector<std::pair<uint32_t, uint32_t>> runs;
+  const uint32_t end = address + size;
+  while (address < end) {
+    HeapAllocationInfo info = {};
+    uint32_t length = end - address;
+    const bool known = heap->QueryRegionInfo(address, &info);
+    if (known && info.region_size) {
+      length = std::min(length, info.region_size);
+    }
+    if (!known || !(info.state & kMemoryAllocationCommit)) {
+      runs.emplace_back(address, length);
+    }
+    address += length;
+  }
+  return runs;
 }
 
 dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
@@ -170,8 +191,10 @@ dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
   uint32_t protect = FromXdkProtectFlags(protect_bits);
   uint32_t address = 0;
   BaseHeap* heap;
-  HeapAllocationInfo prev_alloc_info = {};
-  bool was_commited = false;
+  const bool zero = (alloc_type & X_MEM_COMMIT) && !(alloc_type & X_MEM_NOZERO);
+  // Only the pages this call commits are zeroed: those committed before keep
+  // what the title has in them.
+  std::vector<std::pair<uint32_t, uint32_t>> zero_runs;
 
   if (adjusted_base != 0) {
     heap = kernel_memory()->LookupHeap(adjusted_base);
@@ -179,8 +202,9 @@ dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
       // Specified the wrong page size for the wrong heap.
       return X_STATUS_ACCESS_DENIED;
     }
-    was_commited = heap->QueryRegionInfo(adjusted_base, &prev_alloc_info) &&
-                   (prev_alloc_info.state & kMemoryAllocationCommit) != 0;
+    if (zero) {
+      zero_runs = UncommittedRuns(heap, adjusted_base, adjusted_size);
+    }
 
     if (heap->AllocFixed(adjusted_base, adjusted_size, page_size,
                          allocation_type, protect)) {
@@ -192,41 +216,22 @@ dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
     // A region starts on a 64 KB boundary whatever its page size.
     heap->Alloc(adjusted_size, 64 * 1024, allocation_type, protect, top_down,
                 &address);
+    if (zero) {
+      zero_runs.emplace_back(address, adjusted_size);
+    }
   }
   if (!address) {
     // Failed - assume no memory available.
     return X_STATUS_NO_MEMORY;
   }
 
-  // Zero memory, if needed.
-  if (address && !(alloc_type & X_MEM_NOZERO)) {
-    if (alloc_type & X_MEM_COMMIT) {
-      // Query the actual allocated size from the heap to ensure we don't
-      // attempt to zero more memory than was actually allocated
-      HeapAllocationInfo alloc_info = {};
-      if (!heap->QueryRegionInfo(address, &alloc_info)) {
-        XELOGE(
-            "NtAllocateVirtualMemory: Failed to query allocation info for "
-            "address {:08X}",
-            address);
-        // Try to release the allocation since we can't safely zero it
-        heap->Release(address);
-        return X_STATUS_UNSUCCESSFUL;
-      }
-
-      // Use the smaller of adjusted_size and the actual allocated region size
-      uint32_t size_to_zero = std::min(adjusted_size, alloc_info.region_size);
-
-      if (!IsWritableProtect(protect)) {
-        heap->Protect(address, size_to_zero,
-                      kMemoryProtectRead | kMemoryProtectWrite);
-      }
-      if (!was_commited) {
-        kernel_memory()->Zero(address, size_to_zero);
-      }
-      if (!IsWritableProtect(protect)) {
-        heap->Protect(address, size_to_zero, protect);
-      }
+  for (const auto& [start, length] : zero_runs) {
+    if (!IsWritableProtect(protect)) {
+      heap->Protect(start, length, kMemoryProtectRead | kMemoryProtectWrite);
+    }
+    kernel_memory()->Zero(start, length);
+    if (!IsWritableProtect(protect)) {
+      heap->Protect(start, length, protect);
     }
   }
 
@@ -381,7 +386,9 @@ dword_result_t NtQueryVirtualMemory_entry(
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  memory_basic_information_ptr->base_address = alloc_info.base_address;
+  // The queried address is rounded down to its page.
+  memory_basic_information_ptr->base_address =
+      alloc_info.base_address & ~(heap->page_size() - 1);
   memory_basic_information_ptr->allocation_base = alloc_info.allocation_base;
   memory_basic_information_ptr->allocation_protect =
       ToXdkProtectFlags(alloc_info.allocation_protect);
@@ -400,7 +407,9 @@ dword_result_t NtQueryVirtualMemory_entry(
     x_state = X_MEM_FREE;
   }
   memory_basic_information_ptr->state = x_state;
-  memory_basic_information_ptr->protect = ToXdkProtectFlags(alloc_info.protect);
+  // Only committed pages have a protection.
+  memory_basic_information_ptr->protect =
+      x_state == X_MEM_COMMIT ? ToXdkProtectFlags(alloc_info.protect) : 0;
   memory_basic_information_ptr->type = X_MEM_PRIVATE;
 
   return X_STATUS_SUCCESS;
@@ -585,7 +594,12 @@ DECLARE_XBOXKRNL_EXPORT1(MmFreePhysicalMemory, kMemory, kImplemented);
 dword_result_t MmQueryAddressProtect_entry(dword_t base_address) {
   auto heap = kernel_state()->memory()->LookupHeap(base_address);
   uint32_t access;
-  if (!heap->QueryProtect(base_address, &access)) {
+  uint32_t state = 0;
+  if (!heap->QueryProtect(base_address, &access, &state)) {
+    access = 0;
+  }
+  // Only committed pages have a protection.
+  if (!(state & kMemoryAllocationCommit)) {
     access = 0;
   }
   access = !access ? 0 : ToXdkProtectFlags(access);
@@ -738,7 +752,7 @@ DECLARE_XBOXKRNL_EXPORT1(MmMapIoSpace, kMemory, kImplemented);
 
 struct X_POOL_ALLOC_HEADER {
   uint8_t unk_0;
-  uint8_t unk_1;
+  uint8_t block_size;
   uint8_t unk_2;  // set this to 170
   uint8_t unk_3;
   xe::be<uint32_t> tag;
@@ -753,6 +767,8 @@ uint32_t xeAllocatePoolTypeWithTag(PPCContext* context, uint32_t size,
         kernel_state()->memory()->SystemHeapAlloc(adjusted_size, 64);
 
     auto result_ptr = context->TranslateVirtual<X_POOL_ALLOC_HEADER*>(addr);
+    result_ptr->block_size = static_cast<uint8_t>(
+        xe::round_up(adjusted_size, kPoolBlockUnit) / kPoolBlockUnit);
     result_ptr->unk_2 = 170;
     result_ptr->tag = tag;
 
@@ -836,21 +852,32 @@ dword_result_t KeLockL2_entry() {
 }
 DECLARE_XBOXKRNL_EXPORT2(KeLockL2, kMemory, kImplemented, kSketchy);
 
+void KeSweepDcacheRange_entry(lpvoid_t address, dword_t length) {}
+DECLARE_XBOXKRNL_EXPORT2(KeSweepDcacheRange, kMemory, kImplemented,
+                         kHighFrequency);
+
 void KeUnlockL2_entry() {}
 DECLARE_XBOXKRNL_EXPORT1(KeUnlockL2, kMemory, kStub);
 
-uint32_t xeMmCreateKernelStack(uint32_t stack_size, uint32_t r4) {
-  auto stack_size_aligned = (stack_size + 0xFFF) & 0xFFFFF000;
-  uint32_t stack_alignment = (stack_size & 0xF000) ? 0x1000 : 0x10000;
+// Returns the top of a stack of the size rounded up to the page. Type 0 is
+// the caller's process, 1 a title's and 2 the system's; any other type gets
+// no stack.
+uint32_t xeMmCreateKernelStack(uint32_t stack_size, uint32_t type) {
+  if (type > 2) {
+    return 0;
+  }
+
+  const uint32_t stack_size_aligned = xe::round_up(stack_size, 0x1000u);
+  auto heap = kernel_memory()->LookupHeap(0x70000000);
 
   uint32_t stack_address;
-  kernel_memory()
-      ->LookupHeap(0x70000000)
-      ->AllocRange(0x70000000, 0x7F000000, stack_size_aligned, stack_alignment,
-                   kMemoryAllocationReserve | kMemoryAllocationCommit,
-                   kMemoryProtectRead | kMemoryProtectWrite, false,
-                   &stack_address);
-  return stack_address + stack_size;
+  if (!heap->AllocRange(
+          0x70000000, 0x7F000000, stack_size_aligned, heap->page_size(),
+          kMemoryAllocationReserve | kMemoryAllocationCommit,
+          kMemoryProtectRead | kMemoryProtectWrite, false, &stack_address)) {
+    return 0;
+  }
+  return stack_address + stack_size_aligned;
 }
 dword_result_t MmCreateKernelStack_entry(dword_t stack_size, dword_t r4) {
   return xeMmCreateKernelStack(stack_size, r4);
@@ -860,7 +887,8 @@ DECLARE_XBOXKRNL_EXPORT1(MmCreateKernelStack, kMemory, kImplemented);
 dword_result_t MmDeleteKernelStack_entry(lpvoid_t stack_base,
                                          lpvoid_t stack_end) {
   // Release the stack (where stack_end is the low address)
-  if (kernel_memory()->LookupHeap(0x70000000)->Release(stack_end)) {
+  auto heap = kernel_memory()->LookupHeap(stack_end.guest_address());
+  if (heap && heap->Release(stack_end)) {
     return X_STATUS_SUCCESS;
   }
 

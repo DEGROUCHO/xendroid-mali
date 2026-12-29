@@ -41,6 +41,7 @@ std::atomic<uint32_t> frame_pace_comfortable_count{0};
 std::atomic<uint32_t> frame_pace_tight_count{0};
 std::atomic<int32_t> frame_pace_presenter_cpu{-1};
 std::atomic<bool> thermal_hot{false};
+std::atomic<bool> cpu_clock_limited{false};
 std::atomic<uint64_t> guest_io_burst_until_ms{0};
 std::atomic<uint32_t> frame_draw_count{UINT32_MAX};
 std::atomic<bool> frame_pace_loading{false};

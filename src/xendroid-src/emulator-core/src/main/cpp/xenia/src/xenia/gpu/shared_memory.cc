@@ -897,8 +897,57 @@ bool SharedMemory::AnyPageInvalidatedSinceSubmissionOpen(
   return false;
 }
 
+bool SharedMemory::IsAnyOfRangeGpuWritten(uint32_t start, uint32_t length) const {
+  if (!length || start >= kBufferSize) {
+    return false;
+  }
+  length = std::min(length, kBufferSize - start);
+
+  const uint32_t page_first = start >> page_size_log2_;
+  const uint32_t page_last = (start + length - 1) >> page_size_log2_;
+  const uint32_t block_first = page_first >> 6;
+  const uint32_t block_last = page_last >> 6;
+
+  for (uint32_t i = block_first; i <= block_last; ++i) {
+    uint64_t mask = UINT64_MAX;
+    if (i == block_first) {
+      mask &= ~((uint64_t(1) << (page_first & 63)) - 1);
+    }
+    if (i == block_last && (page_last & 63) != 63) {
+      mask &= (uint64_t(1) << ((page_last & 63) + 1)) - 1;
+    }
+    if (system_page_flags_valid_and_gpu_written_[i] & mask) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool SharedMemory::WasRangeWrittenByGpuSince(uint64_t write_count,
+                                             uint32_t start,
+                                             uint32_t length) const {
+  if (!length || start >= kBufferSize) {
+    return false;
+  }
+  if (gpu_write_count_ - write_count > kGpuWriteHistorySize) {
+    return true;
+  }
+  length = std::min(length, kBufferSize - start);
+  const uint32_t page_first = start >> page_size_log2_;
+  const uint32_t page_last = (start + length - 1) >> page_size_log2_;
+  for (uint64_t i = write_count; i < gpu_write_count_; ++i) {
+    const std::pair<uint32_t, uint32_t>& pages =
+        gpu_write_history_[i % kGpuWriteHistorySize];
+    if (page_first <= pages.second && page_last >= pages.first) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void SharedMemory::ClearCache() {
   // Keeping GPU-written data, so "invalidated by GPU".
+  RecordGpuWrite(0, (kBufferSize - 1) >> page_size_log2_);
   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
   // No watches now, so no references to the pools accessible by guest threads -
   // safe not to enter the global critical region.
@@ -1039,6 +1088,8 @@ SharedMemory::WatchHandle SharedMemory::WatchMemoryRange(
   range->callback_argument = callback_argument;
   range->page_first = watch_page_first;
   range->page_last = watch_page_last;
+  range->address_first = start;
+  range->address_last = start + (length - 1);
 
   // Allocate and link the nodes.
   WatchNode* node_previous = nullptr;
@@ -1079,7 +1130,8 @@ void SharedMemory::UnwatchMemoryRange(WatchHandle handle) {
 }
 
 void SharedMemory::FireWatches(uint32_t page_first, uint32_t page_last,
-                               bool invalidated_by_gpu) {
+                               bool invalidated_by_gpu, uint32_t written_first,
+                               uint32_t written_last) {
   uint32_t address_first = page_first << page_size_log2_;
   uint32_t address_last =
       (page_last << page_size_log2_) + ((1 << page_size_log2_) - 1);
@@ -1116,7 +1168,9 @@ void SharedMemory::FireWatches(uint32_t page_first, uint32_t page_last,
       if (node) {
         swcache::PrefetchL1(node);
       }
-      if (page_first <= range->page_last && page_last >= range->page_first) {
+      if (page_first <= range->page_last && page_last >= range->page_first &&
+          written_first <= range->address_last &&
+          written_last >= range->address_first) {
         range->callback(global_lock, range->callback_context,
                         range->callback_data, range->callback_argument,
                         invalidated_by_gpu);
@@ -1147,9 +1201,11 @@ void SharedMemory::RangeWrittenByGpu(uint32_t start, uint32_t length,
       page_first, page_last - page_first + 1);
   MarkPagesUsedHard(&written_pages, 1);
 
+  RecordGpuWrite(page_first, page_last);
+
   // Trigger modification callbacks so, for instance, resolved data is loaded to
   // the texture.
-  FireWatches(page_first, page_last, true);
+  FireWatches(page_first, page_last, true, start, end);
 
   // Mark the range as valid (so pages are not reuploaded until modified by the
   // CPU) and watch it so the CPU can reuse it and this will be caught.
@@ -1164,6 +1220,7 @@ void SharedMemory::MakeRangeValidInSurfaceOnly(uint32_t start, uint32_t length) 
   auto lock = global_critical_region_.Acquire();
   const uint32_t first = start >> page_size_log2_;
   const uint32_t last = (start + length - 1) >> page_size_log2_;
+  RecordGpuWrite(first, last);
   for (uint32_t b = first >> 6; b <= last >> 6; ++b) {
     const uint64_t mask = coherency::Mask(b == first >> 6 ? first : 0,
                                          b == last >> 6 ? last : 63);

@@ -1,5 +1,9 @@
 package xendroid.compose.ui.settings
 
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.text.style.TextAlign
+import kotlin.math.roundToInt
 import xendroid.compose.l10n
 
 import android.app.Activity
@@ -66,8 +70,9 @@ private fun RowValue(value: String) {
 
 @Composable
 private fun BoolRow(host: SettingsHost, s: Setting.Bool, modified: Boolean) {
-    val checked = remember(modified) { host.currentBool(s) }
-    var local by remember { mutableStateOf(checked) }
+    val checked = host.currentBool(s)
+    // Keyed: the stored values arrive after the first frame, and a switch must follow them.
+    var local by remember(checked) { mutableStateOf(checked) }
     Row(
         Modifier.fillMaxWidth().clickable { local = !local; host.onBoolChanged(s, local) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -96,14 +101,27 @@ private fun IntRow(host: SettingsHost, s: Setting.IntRange, modified: Boolean) {
             title = { Text(s.title) },
             text = {
                 Column {
-                    Text(slider.toInt().toString(), style = MaterialTheme.typography.titleLarge)
+                    val value = slider.roundToInt()
+                    // The slider reaches any region of a wide range, the buttons the exact value.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { slider = (value - 1).toFloat() }, enabled = value > s.min) {
+                            Text("−", style = MaterialTheme.typography.titleLarge)
+                        }
+                        Text(value.toString(), style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center, modifier = Modifier.widthIn(min = 72.dp))
+                        IconButton(onClick = { slider = (value + 1).toFloat() }, enabled = value < s.max) {
+                            Text("+", style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                    // Every step is a drawn mark: thousands of them made the dialog stutter.
+                    val steps = s.max - s.min - 1
                     Slider(value = slider, onValueChange = { slider = it },
                         valueRange = s.min.toFloat()..s.max.toFloat(),
-                        steps = (s.max - s.min - 1).coerceAtLeast(0))
+                        steps = if (steps in 1..30) steps else 0)
                 }
             },
             confirmButton = { TextButton(onClick = {
-                host.onIntChanged(s, slider.toInt()); showDialog = false
+                host.onIntChanged(s, slider.roundToInt()); showDialog = false
             }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { showDialog = false }) { Text(l10n("Cancel", "Annulla")) } },
         )

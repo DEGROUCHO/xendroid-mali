@@ -3,11 +3,13 @@ package xendroid.compose.ui.library
 import xendroid.compose.l10n
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -31,14 +34,53 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** What the browser shows of one directory. [readable] is false when Android refused the listing. */
+data class FolderListing(
+    val dirs: List<File> = emptyList(),
+    val files: List<File> = emptyList(),
+    val games: Int = 0,
+    val readable: Boolean = true,
+)
+
+private val GAME_EXTENSIONS = setOf("iso", "xex", "zar")
+
+/** Lists [dir] once: sub-directories and, when [withFiles], regular files, hidden entries skipped
+ *  and sorted by name. [FolderListing.games] counts the entries that look like games. */
+fun listFolder(dir: File, withFiles: Boolean): FolderListing {
+    val entries = try {
+        dir.listFiles()
+    } catch (_: SecurityException) {
+        null
+    } ?: return FolderListing(readable = false)
+    val dirs = ArrayList<File>()
+    val files = ArrayList<File>()
+    var games = 0
+    for (entry in entries) {
+        if (entry.name.startsWith(".")) continue
+        if (entry.isDirectory) {
+            dirs.add(entry)
+        } else {
+            if (entry.extension.lowercase() in GAME_EXTENSIONS) games++
+            if (withFiles) files.add(entry)
+        }
+    }
+    dirs.sortBy { it.name.lowercase() }
+    files.sortBy { it.name.lowercase() }
+    return FolderListing(dirs, files, games)
+}
 
 /** A browsable storage root: internal storage or a mounted removable volume. */
 private data class StorageRoot(val label: String, val dir: File)
@@ -76,27 +118,30 @@ fun FolderBrowserScreen(
         mutableStateOf<File?>(if (roots.size > 1) null else roots.first().dir)
     }
 
-    // Subdirectories of the current dir: directories only, no hidden, sorted by name.
-    val subDirs = remember(current?.absolutePath) {
-        current?.listFiles()
-            ?.filter { it.isDirectory && !it.isHidden }
-            ?.sortedBy { it.name.lowercase() }
-            ?: emptyList()
-    }
-
-    // File-pick mode only: regular files in the current dir, sorted, hidden skipped.
-    val files = remember(current?.absolutePath) {
+    // Off the main thread: a folder with thousands of entries on an SD card takes seconds, long
+    // enough for Android to declare the app stuck. Null while loading.
+    val listing by produceState<FolderListing?>(null, current?.absolutePath) {
+        value = null
         val dir = current
-        if (onFileChosen == null || dir == null) emptyList()
-        else dir.listFiles()
-            ?.filter { it.isFile && !it.isHidden }
-            ?.sortedBy { it.name.lowercase() }
-            ?: emptyList()
+        value = if (dir == null) FolderListing()
+        else withContext(Dispatchers.IO) { listFolder(dir, withFiles = onFileChosen != null) }
     }
 
     val atVolumeList = current == null
     val atVolumeRoot = current != null &&
         roots.any { it.dir.absolutePath == current!!.absolutePath }
+
+    // The arrow and the system back button do the same: one level up, then out.
+    val goUp = {
+        val dir = current
+        when {
+            dir == null -> onCancel()
+            atVolumeRoot -> if (roots.size > 1) current = null else onCancel()
+            dir.parentFile != null -> current = dir.parentFile
+            else -> onCancel()
+        }
+    }
+    BackHandler(onBack = goUp)
 
     Scaffold(
         topBar = {
@@ -111,16 +156,7 @@ fun FolderBrowserScreen(
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = {
-                            val dir = current
-                            when {
-                                dir == null -> onCancel()
-                                atVolumeRoot ->
-                                    if (roots.size > 1) current = null else onCancel()
-                                dir.parentFile != null -> current = dir.parentFile
-                                else -> onCancel()
-                            }
-                        },
+                        onClick = goUp,
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
@@ -148,6 +184,17 @@ fun FolderBrowserScreen(
                 }
             }
 
+            val shown = listing
+            if (onFolderChosen != null && shown != null && shown.games > 0) {
+                Text(
+                    if (shown.games == 1) l10n("1 game in this folder", "1 gioco in questa cartella")
+                    else l10n("${shown.games} games in this folder", "${shown.games} giochi in questa cartella"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+
             if (atVolumeList) {
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(roots, key = { it.dir.absolutePath }) { root ->
@@ -173,10 +220,16 @@ fun FolderBrowserScreen(
                         )
                     }
                 }
-            } else if (subDirs.isEmpty() && files.isEmpty()) {
+            } else if (shown == null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (shown.dirs.isEmpty() && shown.files.isEmpty()) {
                 Column(Modifier.fillMaxSize().padding(24.dp)) {
                     Text(
-                        if (onFolderChosen != null)
+                        if (!shown.readable)
+                            l10n("Android does not allow reading this folder. Move the games to another one.", "Android non permette di leggere questa cartella. Sposta i giochi in un'altra.")
+                        else if (onFolderChosen != null)
                             l10n("No subfolders here. Use \"Use this folder\" to choose this folder.", "Nessuna sottocartella qui. Usa \"Usa questa cartella\" per scegliere questa cartella.")
                         else
                             l10n("Nothing here. Go up and choose another folder.", "Qui non c'è nulla. Torna su e scegli un'altra cartella."),
@@ -185,7 +238,7 @@ fun FolderBrowserScreen(
                 }
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(subDirs, key = { it.absolutePath }) { dir ->
+                    items(shown.dirs, key = { it.absolutePath }) { dir ->
                         ListItem(
                             headlineContent = {
                                 Text(dir.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -200,7 +253,7 @@ fun FolderBrowserScreen(
                         )
                     }
                     if (onFileChosen != null) {
-                        items(files, key = { it.absolutePath }) { file ->
+                        items(shown.files, key = { it.absolutePath }) { file ->
                             ListItem(
                                 headlineContent = {
                                     Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)

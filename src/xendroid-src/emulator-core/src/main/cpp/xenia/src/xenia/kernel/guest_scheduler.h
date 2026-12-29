@@ -71,6 +71,11 @@ struct GuestSyncStats {
   static void LogIfDue();
 };
 
+// Measures the real CPU clock (at most once a second) and publishes whether
+// the chip is held back (cpu::backend::cpu_clock_limited). Called by the GPU
+// command thread once per frame.
+void ProbeCpuClock();
+
 class GuestScheduler {
  public:
   explicit GuestScheduler(KernelState* kernel_state);
@@ -254,6 +259,20 @@ class GuestScheduler {
   // to the dispatcher for reclaim. Returns otherwise.
   void ExitIfTerminated();
 
+  // Returns once every time critical thread that is off the core in a spin wait
+  // has polled again, or after half a millisecond. On the console such a thread
+  // never stops polling, so guest code may show it a value only briefly.
+  void WaitForSpinningThreads();
+
+  // Whether something waits for this dispatch thread besides |self|, the fiber
+  // running on it.
+  bool DispatchWanted(XThread* self) const;
+
+  // Whether the fiber of the X_KTHREAD at |guest_object| is on a CPU right now,
+  // which its thread_state doesn't tell: it stays RUNNING off the CPU. The
+  // object may be gone, only the address is used.
+  bool IsOnCpu(uint32_t guest_object) const;
+
   KernelState* kernel_state() const { return kernel_state_; }
 
  private:
@@ -433,6 +452,14 @@ class GuestScheduler {
     // What is applied and the governor's memory (see ThreadPlacementPolicy).
     ThreadPlacementPolicy::State policy;
     bool affinity_failed = false;
+    // Clock of the fast cores since the last decision, in percent of their
+    // maximum (see guest_threads_placement_throttled).
+    uint64_t last_clock_ms = 0;
+    uint32_t clock_percent_sum = 0;
+    uint32_t clock_samples = 0;
+    uint32_t throttled_seconds = 0;
+    uint32_t clear_seconds = 0;
+    bool throttled = false;
   };
   Placement placement_;
   // Wakes a CPU's dispatch thread out of its idle wait or out of a spin park.
@@ -445,6 +472,8 @@ class GuestScheduler {
   // switch.
   std::mutex lock_;
   Cpu cpus_[kMaxCpus];
+  // The X_KTHREAD of the fiber on each CPU, 0 for none.
+  std::atomic<uint32_t> on_cpu_[kMaxCpus] = {};
   std::atomic<bool> snapshot_active_{false};
   std::vector<XThread*> snapshot_threads_; // retained while barrier is active
 

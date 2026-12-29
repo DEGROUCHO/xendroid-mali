@@ -1,5 +1,6 @@
 package xendroid.compose.ui.content
 
+import xendroid.compose.ui.about.DonateNote
 import xendroid.compose.l10n
 
 import androidx.compose.foundation.layout.Arrangement
@@ -119,7 +120,7 @@ fun ContentInstallDialogs(
         is ContentInstallState.Done -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(l10n("Done", "Fatto")) },
-            text = { Text(s.message) },
+            text = { androidx.compose.foundation.layout.Column { Text(s.message); DonateNote() } },
             confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
         )
         is ContentInstallState.Failed -> AlertDialog(

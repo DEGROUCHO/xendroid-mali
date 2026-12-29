@@ -34,6 +34,12 @@ class GameLibraryRepository(
     /** Serializes scans so two overlapping refresh()es don't both cold-extract and race on
      *  the cache file; the second runs cheap against the now-warm cache. */
     private val scanMutex = Mutex()
+    private val crashGuard by lazy {
+        val updated = runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
+        ScanCrashGuard(appContext.filesDir, updated)
+    }
     // Only accessed while scanMutex is held.
     private var cacheHits = 0
     private var cacheMisses = 0
@@ -160,7 +166,9 @@ class GameLibraryRepository(
         launchUri: String,
         signature: GameMetadataCache.Signature,
         format: GameFormat,
-        extract: () -> Extracted,
+        file: File,
+        fallbackName: String,
+        crossinline extract: () -> Extracted,
     ): Game {
         metadataCacheHit(launchUri, signature)?.let {
             return Game(launchUri, it.name, format, it.iconCacheName, it.titleId, it.mediaId,
@@ -169,7 +177,9 @@ class GameLibraryRepository(
         val extractionStart = SystemClock.elapsedRealtime()
         xexExtractions++
         val e = try {
-            extract()
+            crashGuard.read(file) { extract() }
+                // Still listed, by its file name.
+                ?: return Game(launchUri, fallbackName, format, null, null, null, 0, 0)
         } finally {
             val elapsedMs = SystemClock.elapsedRealtime() - extractionStart
             xexExtractionMs += elapsedMs
@@ -191,6 +201,7 @@ class GameLibraryRepository(
 
         // Load the extraction cache once; mutate during classify; persist once after.
         metadataCache.load()
+        crashGuard.load()
         val t1 = SystemClock.elapsedRealtime()
         val games = ArrayList<Game>()
         val visited = HashSet<String>()
@@ -262,7 +273,7 @@ class GameLibraryRepository(
      *  off default.xex, whose bytes are what extraction reads. */
     private fun xexFolderGame(dir: File, xex: File): Game {
         val xexPath = xex.absolutePath
-        return cachedOrExtract(xexPath, signatureOf(xex), GameFormat.XEX_FOLDER) {
+        return cachedOrExtract(xexPath, signatureOf(xex), GameFormat.XEX_FOLDER, xex, dir.name) {
             val meta = metadata.readXexMetaPath(xexPath, GameFormat.XEX_FOLDER)
             val displayName = meta?.name?.takeIf { it.isNotEmpty() } ?: dir.name
             val iconName = meta?.iconPng?.let { iconCache.write(xexPath, it) }
@@ -279,7 +290,7 @@ class GameLibraryRepository(
             GameFormat.ISO, GameFormat.ZAR -> {
                 val fmt = GameFormat.fromFileName(name)!!
                 val path = child.absolutePath
-                cachedOrExtract(path, signatureOf(child), fmt) {
+                cachedOrExtract(path, signatureOf(child), fmt, child, fmt.displayNameFor(name)) {
                     val meta = metadata.readXexMetaPath(path, fmt)
                     val displayName = meta?.name?.takeIf { it.isNotEmpty() }
                         ?: fmt.displayNameFor(name)
@@ -290,12 +301,13 @@ class GameLibraryRepository(
                           meta?.discNumber ?: 0, meta?.discCount ?: 0)
                 }
             }
-            GameFormat.GOD -> classifyExtensionless(child, name)
+            GameFormat.GOD -> cachedExtensionless(child)
+                ?: crashGuard.read(child) { classifyExtensionless(child, name) }
             // Title updates come named like "TU_xxx.0000000000084". Only such names are
             // opened: reading every pdf and photo of a Download folder took 12 s per scan.
             null -> {
                 if (looksLikePackageName(name) && hasContentMagic(child)) {
-                    metadata.readContentHeader(child.absolutePath)?.let { noteAddOn(child.absolutePath, name, it) }
+                    crashGuard.read(child) { metadata.readContentHeader(child.absolutePath) }?.let { noteAddOn(child.absolutePath, name, it) }
                 }
                 null
             }
@@ -325,16 +337,19 @@ class GameLibraryRepository(
         String(magic, Charsets.US_ASCII) in setOf("CON ", "LIVE", "PIRS")
     }.getOrDefault(false)
 
+    private fun cachedExtensionless(child: File): Game? {
+        val path = child.absolutePath
+        val hit = metadataCacheHit(path, signatureOf(child)) ?: return null
+        val fmt = hit.format ?: GameFormat.GOD   // legacy entries predate STFS -> GOD
+        return Game(path, hit.name, fmt, hit.iconCacheName, hit.titleId, hit.mediaId,
+                    hit.discNumber, hit.discCount)
+    }
+
     /** An extensionless file: a GOD container, an STFS launchable-game container, or neither.
      *  Distinguishes "not a game" (null) from a cache miss, and carries the format through the
      *  cache so a hit rebuilds the right Game. GOD MUST be probed before STFS (see below). */
     private fun classifyExtensionless(child: File, name: String): Game? {
         val path = child.absolutePath
-        metadataCacheHit(path, signatureOf(child))?.let { hit ->
-            val fmt = hit.format ?: GameFormat.GOD   // legacy entries predate STFS -> GOD
-            return Game(path, hit.name, fmt, hit.iconCacheName, hit.titleId, hit.mediaId,
-                        hit.discNumber, hit.discCount)
-        }
         // The type gate runs before the GOD probe, not just in the STFS branch below: add-on
         // content (DLC, title updates, profiles, saves) is an STFS container too, so the GOD
         // reader parses it happily and would publish it as a game. An unreadable header is not

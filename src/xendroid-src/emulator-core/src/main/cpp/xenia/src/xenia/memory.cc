@@ -1651,6 +1651,17 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size,
       allocation_type |= kMemoryAllocationReserve;
       break;
     }
+    // Physical ranges overlap on purpose.
+    if (allocation_type ==
+            (kMemoryAllocationReserve | kMemoryAllocationCommit) &&
+        state && heap_type_ != HeapType::kGuestPhysical) {
+      XELOGW(
+          "BaseHeap::AllocFixed reserving {:08X}-{:08X} over the allocation at "
+          "{:08X}",
+          base_address, base_address + size,
+          heap_base_ + page_table_[page_number].base_address * page_size_);
+      break;
+    }
   }
 
   // Allocate from host.
@@ -2252,16 +2263,23 @@ bool BaseHeap::QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size) {
   return true;
 }
 
-bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect) {
+bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect,
+                            uint32_t* out_state) {
   uint32_t page_number = (address - heap_base_) >> page_size_shift_;
   if (page_number > page_table_.size()) {
     XELOGE("BaseHeap::QueryProtect base page out of range");
     *out_protect = 0;
+    if (out_state) {
+      *out_state = 0;
+    }
     return false;
   }
   auto global_lock = global_critical_region_.Acquire();
   auto page_entry = page_table_[page_number];
   *out_protect = page_entry.current_protect;
+  if (out_state) {
+    *out_state = page_entry.state;
+  }
   return true;
 }
 
@@ -2538,7 +2556,11 @@ bool PhysicalHeap::Alloc(uint32_t size, uint32_t alignment,
     parent_heap_->Release(parent_address);
     return false;
   }
-  if (!BaseHeap::AllocFixed(address, size, alignment, allocation_type,
+  // Only the physical address has the requested alignment. Pin with the page
+  // alignment, otherwise the size is rounded up to the alignment here while the
+  // parent only reserved the size, and the pages past it may belong to another
+  // allocation.
+  if (!BaseHeap::AllocFixed(address, size, page_size_, allocation_type,
                             protect)) {
     XELOGE(
         "PhysicalHeap::Alloc unable to pin physical memory in physical heap");
@@ -2636,7 +2658,11 @@ bool PhysicalHeap::AllocRange(uint32_t low_address, uint32_t high_address,
     parent_heap_->Release(parent_address);
     return false;
   }
-  if (!BaseHeap::AllocFixed(address, size, alignment, allocation_type,
+  // Only the physical address has the requested alignment. Pin with the page
+  // alignment, otherwise the size is rounded up to the alignment here while the
+  // parent only reserved the size, and the pages past it may belong to another
+  // allocation.
+  if (!BaseHeap::AllocFixed(address, size, page_size_, allocation_type,
                             protect)) {
     XELOGE(
         "PhysicalHeap::AllocRange unable to pin physical memory in physical "

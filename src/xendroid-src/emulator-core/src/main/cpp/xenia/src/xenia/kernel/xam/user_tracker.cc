@@ -455,6 +455,10 @@ std::span<const uint8_t> UserTracker::GetAchievementIcon(
 }
 
 void UserTracker::AddProperty(const uint64_t xuid, const Property* property) {
+  if (!spa_data_) {
+    return;
+  }
+
   auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
   if (!user) {
     return;
@@ -473,6 +477,8 @@ void UserTracker::AddProperty(const uint64_t xuid, const Property* property) {
       return;
     }
   }
+
+  std::lock_guard prop_lock(user->prop_mutex);
 
   auto entry = std::find_if(user->properties_.begin(), user->properties_.end(),
                             [property_id](const Property& property_data) {
@@ -497,6 +503,8 @@ X_STATUS UserTracker::GetProperty(const uint64_t xuid, uint32_t* property_size,
 
   *property_size = 0;
   const auto& property_id = property->property_id;
+
+  std::lock_guard prop_lock(user->prop_mutex);
 
   const auto entry =
       std::find_if(user->properties_.cbegin(), user->properties_.cend(),
@@ -525,6 +533,8 @@ const Property* UserTracker::GetProperty(const uint64_t xuid,
   if (!user) {
     return nullptr;
   }
+
+  std::lock_guard prop_lock(user->prop_mutex);
 
   const auto entry =
       std::find_if(user->properties_.cbegin(), user->properties_.cend(),
@@ -591,7 +601,7 @@ bool UserTracker::GetUserSetting(uint64_t xuid, uint32_t title_id,
 }
 
 void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
-  if (!IsUserTracked(xuid)) {
+  if (!spa_data_ || !IsUserTracked(xuid)) {
     return;
   }
 
@@ -608,6 +618,8 @@ void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
   if (value > context_data->max_value) {
     return;
   }
+
+  std::lock_guard prop_lock(user->prop_mutex);
 
   const auto entry =
       std::find_if(user->properties_.begin(), user->properties_.end(),
@@ -626,7 +638,7 @@ void UserTracker::UpdateContext(uint64_t xuid, uint32_t id, uint32_t value) {
 
 std::optional<uint32_t> UserTracker::GetUserContext(uint64_t xuid,
                                                     uint32_t id) const {
-  if (!IsUserTracked(xuid)) {
+  if (!spa_data_ || !IsUserTracked(xuid)) {
     return std::nullopt;
   }
 
@@ -639,6 +651,8 @@ std::optional<uint32_t> UserTracker::GetUserContext(uint64_t xuid,
   if (!context_data) {
     return std::nullopt;
   }
+
+  std::lock_guard prop_lock(user->prop_mutex);
 
   const auto entry = std::find_if(
       user->properties_.cbegin(), user->properties_.cend(),
@@ -666,6 +680,8 @@ std::vector<AttributeKey> UserTracker::GetUserContextIds(uint64_t xuid) const {
 
   std::vector<AttributeKey> entries;
 
+  std::lock_guard prop_lock(user->prop_mutex);
+
   for (const auto& property : user->properties_) {
     if (!property.IsContext()) {
       continue;
@@ -685,6 +701,8 @@ std::vector<AttributeKey> UserTracker::GetUserPropertyIds(uint64_t xuid) const {
   if (!user) {
     return {};
   }
+
+  std::lock_guard prop_lock(user->prop_mutex);
 
   std::vector<AttributeKey> entries;
 

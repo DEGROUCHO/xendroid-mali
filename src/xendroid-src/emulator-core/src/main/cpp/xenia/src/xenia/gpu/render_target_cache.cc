@@ -18,6 +18,7 @@
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
 #include "xenia/gpu/draw_util.h"
+#include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/xenos.h"
@@ -848,6 +849,7 @@ bool RenderTargetCache::HasRetainedRenderTargetReference(
 
 void RenderTargetCache::BeginFrame() {
   ResetAccumulatedRenderTargets();
+  ++takeover_frame_current_;
   ++height_cap_frame_;
   if (cvars::log_render_target_height_cap && !(height_cap_frame_ % 600)) {
     XELOGI("RtHeightCap: per frame {:.1f} draws capped, {:.1f} needing full "
@@ -1134,6 +1136,39 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
           vertex_shader, draw_samples_as_pixels_ ? 2 : 1));
   last_update_height_used_ = height_used;
 
+  // A stencil buffer bound with a test that always passes and writes nothing
+  // must not clamp the range of the color it's placed too close to. 425307D9
+  // has one at 0 for its upscale to a 1280x720 target at 630. Where there's
+  // room for both it stays used: 545407F2 resolves depth that such a draw has
+  // brought to the format of the resolve.
+  if ((depth_and_color_rts_used_bits & 1) &&
+      (depth_and_color_rts_used_bits & ~uint32_t(1)) &&
+      !normalized_depth_control.z_enable &&
+      cvars::mrt_edram_used_range_clamp_to_min &&
+      !cvars::gpu_untile_predicated_tiling &&
+      draw_util::IsStencilInert(regs, normalized_depth_control)) {
+    const uint32_t length_tiles_at_32bpp =
+        ((height_used << uint32_t(msaa_samples >= xenos::MsaaSamples::k2X)) +
+         (xenos::kEdramTileHeightSamples - 1)) /
+        xenos::kEdramTileHeightSamples * pitch_tiles_at_32bpp;
+    rts_remaining = depth_and_color_rts_used_bits & ~uint32_t(1);
+    while (xe::bit_scan_forward(rts_remaining, &rt_index)) {
+      rts_remaining &= ~(uint32_t(1) << rt_index);
+      const uint32_t color_to_depth_tiles =
+          (edram_bases[0] - edram_bases[rt_index]) &
+          (xenos::kEdramTileCount - 1);
+      const uint32_t depth_to_color_tiles =
+          (edram_bases[rt_index] - edram_bases[0]) &
+          (xenos::kEdramTileCount - 1);
+      if (color_to_depth_tiles <
+              (length_tiles_at_32bpp << ((rts_are_64bpp >> rt_index) & 1)) ||
+          depth_to_color_tiles < length_tiles_at_32bpp) {
+        depth_and_color_rts_used_bits &= ~uint32_t(1);
+        break;
+      }
+    }
+  }
+
   // Sorted by EDRAM base and then by index in the pipeline - for simplicity,
   // treat render targets placed closer to the end of the EDRAM as truncating
   // the previous one (and in case multiple render targets are placed at the
@@ -1173,15 +1208,6 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                    (edram_bases_sorted[i].first - rt_base_prev.first)
                        << (((rts_are_64bpp >> rt_base_prev.second) & 1) ^ 1));
     }
-    // Clamp to the distance from the last render target to the first with
-    // EDRAM addressing wrapping.
-    const std::pair<uint32_t, uint32_t>& rt_base_last =
-        edram_bases_sorted[edram_bases_sorted_count - 1];
-    rt_max_distance_tiles_at_64bpp =
-        std::min(rt_max_distance_tiles_at_64bpp,
-                 (xenos::kEdramTileCount + edram_bases_sorted[0].first -
-                  rt_base_last.first)
-                     << (((rts_are_64bpp >> rt_base_last.second) & 1) ^ 1));
   }
 
   // Make sure all the needed render targets are created, and gather lengths of
@@ -1672,6 +1698,24 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                        (rts_fully_overwritten & (uint32_t(1) << rt_bit_index)))
                           ? nullptr
                           : &last_update_transfers_[rt_bit_index]);
+    }
+  }
+
+  if (!interlock_barrier_only) {
+    for (uint32_t i = 1; i < 1 + xenos::kMaxColorRenderTargets; ++i) {
+      if (!rts[i] || last_update_transfers_[i].empty()) {
+        continue;
+      }
+      // One rectangle in window space, such as a clear, covers what was there.
+      const auto draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
+      rts[i]->SetTakeover(
+          takeover_frame_current_,
+          !(depth_and_color_rts_used_bits & 1) &&
+              !(draw_initiator.prim_type ==
+                    xenos::PrimitiveType::kRectangleList &&
+                draw_initiator.num_indices == 3 &&
+                regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable &&
+                !regs.Get<reg::PA_CL_VTE_CNTL>().vport_x_scale_ena));
     }
   }
 
@@ -3521,6 +3565,37 @@ void RenderTargetCache::NoteDrawWritesRenderTargets(
       color_rt->ForgetConstant();
     }
   }
+}
+
+bool RenderTargetCache::IsLastDrawOverForeignContents(
+    reg::RB_DEPTHCONTROL normalized_depth_control,
+    uint32_t normalized_color_mask) const {
+  uint32_t color_target;
+  if (!xe::bit_scan_forward(normalized_color_mask, &color_target)) {
+    return false;
+  }
+  color_target /= 4;
+  const RenderTarget* render_target =
+      last_update_used_render_targets_[1 + color_target];
+  if (!render_target ||
+      render_target->takeover_frame() != takeover_frame_current_) {
+    return false;
+  }
+  const bool uses_depth = normalized_depth_control.z_enable ||
+                          normalized_depth_control.z_write_enable ||
+                          normalized_depth_control.stencil_enable;
+  if (uses_depth && (!render_target->is_composed() ||
+                     normalized_depth_control.z_write_enable)) {
+    return false;
+  }
+  const auto blend_control = register_file().Get<reg::RB_BLENDCONTROL>(
+      reg::RB_BLENDCONTROL::rt_register_indices[color_target]);
+  return blend_control.color_srcblend == xenos::BlendFactor::kOne &&
+         blend_control.color_destblend == xenos::BlendFactor::kZero &&
+         blend_control.color_comb_fcn == xenos::BlendOp::kAdd &&
+         blend_control.alpha_srcblend == xenos::BlendFactor::kOne &&
+         blend_control.alpha_destblend == xenos::BlendFactor::kZero &&
+         blend_control.alpha_comb_fcn == xenos::BlendOp::kAdd;
 }
 
 void RenderTargetCache::ForgetAllRenderTargetConstants() {

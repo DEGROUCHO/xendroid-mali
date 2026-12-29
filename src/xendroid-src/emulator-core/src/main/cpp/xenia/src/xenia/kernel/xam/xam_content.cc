@@ -413,12 +413,14 @@ dword_result_t xeXamContentCreate(dword_t user_index, lpstring_t root_name,
         }
         break;
       case vfs::XContentFlag::kTruncateExisting:
-        // Fail if doesn't exist, if does exist delete and recreate.
+        // Fail if doesn't exist, if does exist empty and open it.
         if (!content_manager->ContentExists(xuid, content_data)) {
           result = X_ERROR_PATH_NOT_FOUND;
         } else {
-          content_manager->DeleteContent(xuid, content_data);
-          disposition = kDispositionState::Create;
+          result = content_manager->TruncateContent(xuid, content_data);
+          if (!result) {
+            disposition = kDispositionState::Open;
+          }
         }
         break;
       default:
@@ -537,7 +539,8 @@ dword_result_t XamContentClose_entry(lpstring_t root_name,
 
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediateEx(
-        overlapped_ptr, result, X_HRESULT_FROM_WIN32(result), 0);
+        overlapped_ptr, result ? X_ERROR_FUNCTION_FAILED : X_ERROR_SUCCESS,
+        X_HRESULT_FROM_WIN32(result), 0);
     return X_ERROR_IO_PENDING;
   } else {
     return result;
@@ -646,7 +649,9 @@ dword_result_t XamContentGetThumbnail_entry(
   }
 
   if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    kernel_state()->CompleteOverlappedImmediateEx(
+        overlapped_ptr, result ? X_ERROR_FUNCTION_FAILED : X_ERROR_SUCCESS,
+        X_HRESULT_FROM_WIN32(result), 0);
     return X_ERROR_IO_PENDING;
   } else {
     return result;
@@ -672,7 +677,9 @@ dword_result_t XamContentSetThumbnail_entry(
       user->xuid(), content_data, std::move(buffer));
 
   if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    kernel_state()->CompleteOverlappedImmediateEx(
+        overlapped_ptr, result ? X_ERROR_FUNCTION_FAILED : X_ERROR_SUCCESS,
+        X_HRESULT_FROM_WIN32(result), 0);
     return X_ERROR_IO_PENDING;
   } else {
     return result;
@@ -703,7 +710,9 @@ dword_result_t xeXamContentDelete(dword_t user_index, lpvoid_t content_data_ptr,
       kernel_state()->content_manager()->DeleteContent(xuid, content_data);
 
   if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    kernel_state()->CompleteOverlappedImmediateEx(
+        overlapped_ptr, result ? X_ERROR_FUNCTION_FAILED : X_ERROR_SUCCESS,
+        X_HRESULT_FROM_WIN32(result), 0);
     return X_ERROR_IO_PENDING;
   } else {
     return result;
@@ -1022,8 +1031,21 @@ dword_result_t XamContentLaunchImageFromFileInternal_entry(
   if (cvars::in_process_title_relaunch) {
     auto* emulator = kernel_state()->emulator();
     auto host_path_utf8 = xe::path_to_utf8(host_path);
-    std::thread([emulator, host_path_utf8, module = xex_name_]() mutable {
-      emulator->RelaunchTitle(host_path_utf8, module, 0, {});
+    // The launch data the title set is for the next one.
+    auto loader_data =
+        kernel_state()->GetKernelModule<XamModule>("xam.xex")->loader_data();
+    std::thread([emulator, host_path_utf8, module = xex_name_,
+#if XE_PLATFORM_xendroid
+                 caller_thread_id = XThread::GetCurrentThread()->thread_id(),
+#endif
+                 launch_data = loader_data.launch_data]() mutable {
+      emulator->RelaunchTitle(host_path_utf8, module, 0,
+                              std::move(launch_data)
+#if XE_PLATFORM_xendroid
+                                  ,
+                              caller_thread_id
+#endif
+      );
     }).detach();
     // Park off guest code until RelaunchTitle terminates us (Suspend can return
     // on POSIX).
@@ -1081,9 +1103,20 @@ dword_result_t XamContentLaunchImageInternal_entry(lpvoid_t content_data_ptr,
   if (cvars::in_process_title_relaunch) {
     auto* emulator = kernel_state()->emulator();
     auto host_path_utf8 = xe::path_to_utf8(host_path);
-    std::thread([emulator, host_path_utf8,
-                 module = xex_path.value()]() mutable {
-      emulator->RelaunchTitle(host_path_utf8, module, 0, {});
+    auto loader_data =
+        kernel_state()->GetKernelModule<XamModule>("xam.xex")->loader_data();
+    std::thread([emulator, host_path_utf8, module = xex_path.value(),
+#if XE_PLATFORM_xendroid
+                 caller_thread_id = XThread::GetCurrentThread()->thread_id(),
+#endif
+                 launch_data = loader_data.launch_data]() mutable {
+      emulator->RelaunchTitle(host_path_utf8, module, 0,
+                              std::move(launch_data)
+#if XE_PLATFORM_xendroid
+                                  ,
+                              caller_thread_id
+#endif
+      );
     }).detach();
     // Park off guest code until RelaunchTitle terminates us (Suspend can return
     // on POSIX).
@@ -1128,6 +1161,24 @@ dword_result_t XamContentGetDeviceVolumePath_entry(dword_t device_id,
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamContentGetDeviceVolumePath, kContent, kStub);
+dword_result_t XamCacheReset_entry(dword_t cache_type) { return 1; }
+DECLARE_XAM_EXPORT1(XamCacheReset, kContent, kStub);
+
+dword_result_t XamXlfsInitializeUploadQueue_entry(dword_t unused,
+                                                  lpdword_t queue_handle_ptr) {
+  if (queue_handle_ptr) {
+    *queue_handle_ptr = 0;
+  }
+  return X_E_FAIL;
+}
+DECLARE_XAM_EXPORT1(XamXlfsInitializeUploadQueue, kContent, kStub);
+
+dword_result_t XamBackgroundDownloadSetMode_entry(dword_t mode) {
+  // Nothing downloads in the background for the mode to change.
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamBackgroundDownloadSetMode, kContent, kStub);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

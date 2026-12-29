@@ -30,6 +30,7 @@
 #include "xenia/cpu/compiler/passes/simplification_pass.h"
 #include "xenia/cpu/compiler/passes/single_precision_pass.h"
 #include "xenia/cpu/compiler/passes/spin_loop_backoff_pass.h"
+#include "xenia/cpu/compiler/passes/unaligned_vector_combination_pass.h"
 #include "xenia/cpu/compiler/passes/validation_pass.h"
 #include "xenia/cpu/compiler/passes/value_reduction_pass.h"
 

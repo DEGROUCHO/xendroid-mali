@@ -38,6 +38,7 @@ ContentPackage::ContentPackage(KernelState* kernel_state,
                                const std::filesystem::path& package_path)
     : kernel_state_(kernel_state),
       root_name_(root_name),
+      package_path_(package_path),
       license_(cvars::license_mask) {
   device_path_ = fmt::format("\\Device\\Content\\{0}\\", ++content_device_id_);
   content_data_ = data;
@@ -96,6 +97,23 @@ std::filesystem::path ContentManager::ResolvePackageRoot(
   return root_path_ / xuid_str / title_id_str / content_type_str;
 }
 
+// A title knows a package by at most 42 characters, while on the storage it has
+// the whole name of the file it was installed from.
+static std::optional<std::filesystem::path> FindTruncatedName(
+    const std::filesystem::path& folder, const std::string_view file_name,
+    const std::string_view suffix) {
+  if (file_name.size() < sizeof(XCONTENT_DATA::file_name_raw)) {
+    return std::nullopt;
+  }
+  for (const auto& file_info : xe::filesystem::ListFiles(folder)) {
+    const std::string name = xe::path_to_utf8(file_info.name);
+    if (name.starts_with(file_name) && name.ends_with(suffix)) {
+      return folder / file_info.name;
+    }
+  }
+  return std::nullopt;
+}
+
 std::filesystem::path ContentManager::ResolvePackagePath(
     const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data,
     const uint32_t disc_number) {
@@ -113,8 +131,13 @@ std::filesystem::path ContentManager::ResolvePackagePath(
 
     auto package_root =
         ResolvePackageRoot(used_xuid, title_id, data.content_type);
-    std::string final_name = xe::string_util::trim(data.file_name());
+    std::string final_name =
+        xe::ensure_utf8(xe::string_util::trim(data.file_name()));
     std::filesystem::path package_path = package_root / xe::to_path(final_name);
+    if (!std::filesystem::exists(package_path)) {
+      package_path = FindTruncatedName(package_root, data.file_name(), "")
+                         .value_or(package_path);
+    }
 
     if (disc_number != -1) {
       package_path /= fmt::format("disc{:03}", disc_number);
@@ -155,12 +178,20 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(
   auto title_id_str = fmt::format("{:08X}", title_id);
   auto content_type_str = fmt::format("{:08X}", uint32_t(content_type));
   std::string final_name =
-      xe::string_util::trim(std::string(file_name)) + ".header";
+      xe::ensure_utf8(xe::string_util::trim(std::string(file_name))) + ".header";
 
   // Header root path:
   // content_root/xuid/title_id/Headers/content_type/
-  return root_path_ / xuid_str / title_id_str / kGameContentHeaderDirName /
-         content_type_str / final_name;
+  const std::filesystem::path header_root = root_path_ / xuid_str /
+                                            title_id_str /
+                                            kGameContentHeaderDirName /
+                                            content_type_str;
+  std::filesystem::path header_path = header_root / final_name;
+  if (!std::filesystem::exists(header_path)) {
+    return FindTruncatedName(header_root, file_name, ".header")
+        .value_or(header_path);
+  }
+  return header_path;
 }
 
 std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
@@ -481,34 +512,63 @@ X_RESULT ContentManager::SetContentThumbnail(
     const uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data,
     std::vector<uint8_t> buffer) {
   auto global_lock = global_critical_region_.Acquire();
-  auto package_path = ResolvePackagePath(xuid, data);
-  std::filesystem::create_directories(package_path);
-  if (std::filesystem::exists(package_path)) {
-    auto thumb_path = package_path / kThumbnailFileName;
-    auto file = xe::filesystem::OpenFile(thumb_path, "wb");
-    fwrite(buffer.data(), 1, buffer.size(), file);
-    fclose(file);
-    return X_ERROR_SUCCESS;
-  } else {
-    return X_ERROR_FILE_NOT_FOUND;
+  const auto package_path = ResolvePackagePath(xuid, data);
+  std::error_code ec;
+  if (!std::filesystem::exists(package_path, ec)) {
+    // Creating it here would leave an empty save behind.
+    return X_ERROR_PATH_NOT_FOUND;
   }
+  auto file = xe::filesystem::OpenFile(package_path / kThumbnailFileName, "wb");
+  if (!file) {
+    return X_ERROR_ACCESS_DENIED;
+  }
+  fwrite(buffer.data(), 1, buffer.size(), file);
+  fclose(file);
+  return X_ERROR_SUCCESS;
+}
+
+X_RESULT ContentManager::TruncateContent(const uint64_t xuid,
+                                         const XCONTENT_AGGREGATE_DATA& data) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  const auto package_path = ResolvePackagePath(xuid, data);
+  if (IsContentOpen(package_path)) {
+    return X_ERROR_SHARING_VIOLATION;
+  }
+  std::error_code ec;
+  std::vector<std::filesystem::path> entries;
+  for (std::filesystem::directory_iterator it(package_path, ec), end;
+       !ec && it != end; it.increment(ec)) {
+    if (it->path().filename() != kThumbnailFileName) {
+      entries.push_back(it->path());
+    }
+  }
+  if (ec) {
+    return X_ERROR_ACCESS_DENIED;
+  }
+  for (const auto& entry : entries) {
+    std::filesystem::remove_all(entry, ec);
+    if (ec) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+  }
+  return X_ERROR_SUCCESS;
 }
 
 X_RESULT ContentManager::DeleteContent(const uint64_t xuid,
                                        const XCONTENT_AGGREGATE_DATA& data) {
   auto global_lock = global_critical_region_.Acquire();
 
-  if (IsContentOpen(data)) {
-    // TODO(Gliniak): Get real error code for this case.
+  const auto package_path = ResolvePackagePath(xuid, data);
+  if (IsContentOpen(package_path)) {
+    return X_ERROR_SHARING_VIOLATION;
+  }
+  std::error_code ec;
+  const auto removed = std::filesystem::remove_all(package_path, ec);
+  if (ec) {
     return X_ERROR_ACCESS_DENIED;
   }
-
-  auto package_path = ResolvePackagePath(xuid, data);
-  if (std::filesystem::remove_all(package_path) > 0) {
-    return X_ERROR_SUCCESS;
-  } else {
-    return X_ERROR_FILE_NOT_FOUND;
-  }
+  return removed ? X_ERROR_SUCCESS : X_ERROR_PATH_NOT_FOUND;
 }
 
 std::filesystem::path ContentManager::ResolveGameUserContentPath(
@@ -520,11 +580,14 @@ std::filesystem::path ContentManager::ResolveGameUserContentPath(
          title_id;
 }
 
-bool ContentManager::IsContentOpen(const XCONTENT_AGGREGATE_DATA& data) const {
+bool ContentManager::IsContentOpen(
+    const std::filesystem::path& package_path) const {
+  // A name in another case or for another user can reach the same package.
   return std::any_of(
-      open_packages_.cbegin(), open_packages_.cend(),
-      [data](std::pair<string_key_insensitive, ContentPackage*> content) {
-        return data == content.second->GetPackageContentData();
+      open_packages_.cbegin(), open_packages_.cend(), [&](const auto& content) {
+        std::error_code ec;
+        return std::filesystem::equivalent(package_path,
+                                           content.second->package_path(), ec);
       });
 }
 

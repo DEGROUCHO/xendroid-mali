@@ -244,7 +244,6 @@ struct X_KWAIT_BLOCK {
   // WAIT_ALL or WAIT_ANY
   xe::be<X_KWAIT_REASON> wait_type;
 };
-
 static_assert_size(X_KWAIT_BLOCK, 0x18);
 
 struct X_KTIMER {
@@ -367,6 +366,8 @@ class XThread : public XObject, public cpu::Thread {
   static constexpr uint32_t kStackAddressRangeEnd = 0x7F000000;
 
   static constexpr uint32_t kThreadKernelStackSize = 0xF0;
+
+  static constexpr uint8_t kMaxSuspendCount = 0x7F;
 
   struct CreationParams {
     uint32_t stack_size;
@@ -581,6 +582,8 @@ class XThread : public XObject, public cpu::Thread {
     // Absolute raw-tick end of the granted timeslice, 0 = grant fresh at
     // dispatch. Preemption preserves it so the quantum end still arrives.
     uint64_t quantum_deadline_tick = 0;
+    // Raw host ticks when a spin wait gave up the core, 0 once it polls again.
+    std::atomic<uint64_t> spin_release_tick{0};
     // Re-poll gating, written by BlockCurrentThread, read by RereadyBlocked.
     bool wait_gated = false;        // skip re-polls until something below fires
     bool wait_alertable = false;    // also re-poll on a pending user APC

@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
 
 namespace xe {
@@ -22,12 +23,12 @@ uint32_t logical_processor_count() {
 
 thread_local uint32_t current_thread_id_ = UINT_MAX;
 
-uint32_t current_thread_id() {
+XE_FIBER_TLS_ACCESS uint32_t current_thread_id() {
   return current_thread_id_ == UINT_MAX ? current_thread_system_id()
                                         : current_thread_id_;
 }
 
-void set_current_thread_id(uint32_t id) { current_thread_id_ = id; }
+XE_FIBER_TLS_ACCESS void set_current_thread_id(uint32_t id) { current_thread_id_ = id; }
 
 }  // namespace threading
 }  // namespace xe

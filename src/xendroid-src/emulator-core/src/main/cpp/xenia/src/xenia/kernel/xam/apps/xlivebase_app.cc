@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/xam/apps/xlivebase_app.h"
 
+#include <cstring>
+
 #include "xenia/base/logging.h"
 #include "xenia/kernel/xenumerator.h"
 
@@ -42,6 +44,13 @@ namespace apps {
 
 constexpr uint32_t kOnlineMaxFriends = 100;
 constexpr uint32_t kOnlineFriendSize = 0xC4;  // X_ONLINE_FRIEND
+// What titles send a Live request with: its task, then progress counters.
+constexpr uint32_t kRequestSize = 0x28;
+// The task's request ID, the request it marshalled and the buffer for its
+// results, each with its size.
+constexpr uint32_t kTaskRequestOffset = 0x18;
+constexpr uint32_t kTaskResultsOffset = 0x2C;
+constexpr uint32_t kStringVerifyRequest = 0x0801;
 
 XLiveBaseApp::XLiveBaseApp(KernelState* kernel_state)
     : App(kernel_state, 0xFC) {}
@@ -160,11 +169,61 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       return 0x8015C004;  // X_ONLINE_E_STORAGE_FILE_NOT_FOUND
     }
   }
+  // A title numbers a Live request by its place in the title's own table of
+  // them, so only the request's ID names it.
+  if ((message & 0xFFFF8000) == 0x50000 && buffer_ptr &&
+      buffer_length == kRequestSize) {
+    const uint32_t task_ptr = xe::load_and_swap<uint32_t>(buffer);
+    if (task_ptr) {
+      const uint32_t request =
+          xe::load_and_swap<uint32_t>(memory_->TranslateVirtual(task_ptr));
+      switch (request) {
+        case kStringVerifyRequest:
+          XELOGD("XStringVerify({:08X})", task_ptr);
+          return XStringVerify(task_ptr);
+      }
+      XELOGE("Unimplemented XLIVEBASE request {:04X}, msg={:08X}, arg1={:08X}",
+             request, message, buffer_ptr);
+      return X_E_FAIL;
+    }
+  }
   XELOGE(
       "Unimplemented XLIVEBASE message app={:08X}, msg={:08X}, arg1={:08X}, "
       "arg2={:08X}",
       app_id(), message, buffer_ptr, buffer_length);
   return X_E_FAIL;
+}
+
+// No service judges the strings, so every one passes.
+X_HRESULT XLiveBaseApp::XStringVerify(uint32_t task_ptr) {
+  auto task = memory_->TranslateVirtual(task_ptr);
+  const uint32_t request_ptr =
+      xe::load_and_swap<uint32_t>(task + kTaskRequestOffset);
+  const uint32_t request_size =
+      xe::load_and_swap<uint32_t>(task + kTaskRequestOffset + 4);
+  const uint32_t results_ptr =
+      xe::load_and_swap<uint32_t>(task + kTaskResultsOffset);
+  const uint32_t results_size =
+      xe::load_and_swap<uint32_t>(task + kTaskResultsOffset + 4);
+  // The title ID, flags, the locale's size, then how many strings follow, all
+  // little-endian.
+  if (!request_ptr || request_size < 12 || !results_ptr) {
+    return X_E_INVALIDARG;
+  }
+  const uint16_t count =
+      xe::load<uint16_t>(memory_->TranslateVirtual(request_ptr + 10));
+  // STRING_VERIFY_RESPONSE packs the count and where the results are, then a
+  // result for each string follows.
+  constexpr uint32_t kResponseSize = 6;
+  const uint32_t size = kResponseSize + count * 4u;
+  if (results_size < size) {
+    return X_E_INSUFFICIENT_BUFFER;
+  }
+  auto results = memory_->TranslateVirtual(results_ptr);
+  std::memset(results, 0, size);
+  xe::store_and_swap<uint16_t>(results, count);
+  xe::store_and_swap<uint32_t>(results + 2, results_ptr + kResponseSize);
+  return X_E_SUCCESS;
 }
 
 X_HRESULT XLiveBaseApp::XFriendsCreateEnumerator(uint32_t args_ptr) {

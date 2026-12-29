@@ -226,8 +226,9 @@ class BaseHeap {
   bool QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size);
 
   // Queries the current protection mode of the region containing the given
-  // address.
-  bool QueryProtect(uint32_t address, uint32_t* out_protect);
+  // address, and its allocation state if out_state is set.
+  bool QueryProtect(uint32_t address, uint32_t* out_protect,
+                    uint32_t* out_state = nullptr);
 
   // Queries the currently strictest readability and writability for the entire
   // range.

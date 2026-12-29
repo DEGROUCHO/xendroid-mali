@@ -77,6 +77,7 @@ DiscImageDevice::Error DiscImageDevice::Verify(ParseState* state) {
   state->game_offset = partition->game_offset;
   state->root_sector = partition->root_sector;
   state->root_size = partition->root_size;
+  state->creation_time = partition->creation_time;
   state->root_offset =
       state->game_offset + (state->root_sector * kGdfxSectorSize);
 
@@ -91,6 +92,9 @@ DiscImageDevice::Error DiscImageDevice::ReadAllEntries(
     ParseState* state, const uint8_t* root_buffer) {
   auto root_entry = new DiscImageEntry(this, nullptr, "", mmap_.get());
   root_entry->attributes_ = kFileAttributeDirectory;
+  root_entry->create_timestamp_ = state->creation_time;
+  root_entry->access_timestamp_ = state->creation_time;
+  root_entry->write_timestamp_ = state->creation_time;
   root_entry_ = std::unique_ptr<Entry>(root_entry);
 
   if (!ReadEntry(state, root_buffer, 0, root_entry)) {
@@ -101,9 +105,19 @@ DiscImageDevice::Error DiscImageDevice::ReadAllEntries(
 }
 
 bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
-                                uint16_t entry_ordinal,
+                                uint32_t entry_ordinal,
                                 DiscImageEntry* parent) {
   const uint8_t* p = buffer + (entry_ordinal * 4);
+
+  // A truncated or damaged image can point past its end, both for the entry and
+  // for its name.
+  const uint8_t* const image_end = state->ptr + state->size;
+  if (p < state->ptr || p + 14 > image_end ||
+      p + 14 + xe::load<uint8_t>(p + 13) > image_end) {
+    XELOGE("GDFX directory entry {} is outside the image (corrupt)",
+           entry_ordinal);
+    return false;
+  }
 
   uint16_t node_l = xe::load<uint16_t>(p + 0);
   uint16_t node_r = xe::load<uint16_t>(p + 2);
@@ -112,6 +126,18 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   uint8_t attributes = xe::load<uint8_t>(p + 12);
   uint8_t name_length = xe::load<uint8_t>(p + 13);
   auto name_buffer = reinterpret_cast<const char*>(p + 14);
+
+  if (node_l == kGdfxPaddingOffset) {
+    const uint32_t padded_ordinal = GdfxPaddedEntryOrdinal(entry_ordinal);
+    return !padded_ordinal || ReadEntry(state, buffer, padded_ordinal, parent);
+  }
+
+  // A damaged directory can lead back into itself.
+  if (!state->open_entries.emplace(buffer, entry_ordinal).second) {
+    XELOGE("GDFX directory entry {} leads back to itself (corrupt)",
+           entry_ordinal);
+    return false;
+  }
 
   if (node_l && !ReadEntry(state, buffer, node_l, parent)) {
     return false;
@@ -126,10 +152,10 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   entry->size_ = length;
   entry->allocation_size_ = xe::round_up(length, bytes_per_sector());
 
-  // Set to January 1, 1970 (UTC) in 100-nanosecond intervals
-  entry->create_timestamp_ = 10000 * 11644473600000LL;
-  entry->access_timestamp_ = 10000 * 11644473600000LL;
-  entry->write_timestamp_ = 10000 * 11644473600000LL;
+  // The volume's time, as on a console. Games check cached copies against it.
+  entry->create_timestamp_ = state->creation_time;
+  entry->access_timestamp_ = state->creation_time;
+  entry->write_timestamp_ = state->creation_time;
 
   if (attributes & kFileAttributeDirectory) {
     // Folder.
@@ -162,6 +188,7 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
     return false;
   }
 
+  state->open_entries.erase({buffer, entry_ordinal});
   return true;
 }
 

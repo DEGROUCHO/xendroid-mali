@@ -9,6 +9,8 @@
 
 #include "xenia/gpu/graphics_system.h"
 
+#include <new>
+
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/logging.h"
@@ -77,9 +79,10 @@ __declspec(dllexport) uint32_t AmdPowerXpressRequestHighPerformance = 1;
 #endif  // XE_PLATFORM_WIN32
 
 GraphicsSystem::GraphicsSystem() : frame_limiter_worker_running_(false) {
-  register_file_ = reinterpret_cast<RegisterFile*>(memory::AllocFixed(
+  // Constructed in place, so the registers start at their reset values.
+  register_file_ = new (memory::AllocFixed(
       nullptr, sizeof(RegisterFile), memory::AllocationType::kReserveCommit,
-      memory::PageAccess::kReadWrite));
+      memory::PageAccess::kReadWrite)) RegisterFile();
 }
 
 GraphicsSystem::~GraphicsSystem() = default;
@@ -403,6 +406,23 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
       command_processor_->UpdateWritePointer(value);
       break;
     case 0x1844:  // AVIVO_D1GRPH_PRIMARY_SURFACE_ADDRESS
+      break;
+    case XE_GPU_REG_D1CRTC_DOUBLE_BUFFER_CONTROL:
+      // Bit 0 takes the new surface registers and clears at once. Frames are
+      // shown from the guest's swaps, so there's nothing to take.
+      value &= ~UINT32_C(1);
+      break;
+    case XE_GPU_REG_DC_LUT_AUTOFILL:
+      // The fill finishes at once. Whether bit 0 stays set afterwards isn't
+      // known.
+      if (value & 0b1) {
+        const uint32_t write_enable_mask =
+            register_file()->values[XE_GPU_REG_DC_LUT_WRITE_EN_MASK];
+        command_processor_->CallInThread([this, write_enable_mask]() {
+          command_processor_->AutofillGammaRamp256EntryTable(write_enable_mask);
+        });
+      }
+      value |= 0b10;
       break;
     default:
       XELOGW("Unknown GPU register {:04X} write: {:08X}", r, value);

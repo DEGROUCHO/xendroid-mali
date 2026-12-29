@@ -330,7 +330,8 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
       if (host_path) {
         auto const file_path = host_path->host_path() / entry->name();
 
-        if (!std::filesystem::exists(file_path)) {
+        std::error_code ec;
+        if (!std::filesystem::exists(file_path, ec) && !ec) {
           // Remove cached entry
           entry->Delete();
           entry = nullptr;
@@ -427,9 +428,15 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
     }
   }
   if (!entry) {
-    // Create if needed (either new or as a replacement).
-    entry = CreatePath(
-        path, !is_directory ? kFileAttributeNormal : kFileAttributeDirectory);
+    // Create if needed (either new or as a replacement). Create under the
+    // parent resolved above, as re-walking the path from its first component
+    // fails for raw device paths like \Device\Harddisk0\Partition1\...
+    const uint32_t attributes =
+        !is_directory ? kFileAttributeNormal : kFileAttributeDirectory;
+    entry = parent_entry
+                ? parent_entry->CreateEntry(
+                      xe::utf8::find_name_from_guest_path(path), attributes)
+                : CreatePath(path, attributes);
     if (!entry) {
       return X_STATUS_ACCESS_DENIED;
     }

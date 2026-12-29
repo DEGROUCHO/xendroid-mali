@@ -17,6 +17,7 @@
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_error.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xsocket.h"
@@ -129,6 +130,30 @@ struct XWSAOVERLAPPED {
   };
   xe::be<uint32_t> event_handle;
 };
+
+#pragma pack(push, 4)
+struct X_PERFORMANCE_COUNTERS {
+  xe::be<uint32_t> unk1;  // 0x0, sz:0x4
+  xe::be<uint32_t> unk2;  // 0x4, sz:0x4
+  xe::be<uint32_t> unk3;  // 0x8, sz:0x4
+  xe::be<uint64_t>
+      unk4;  // 0xC, sz:0x8, set to 0 by NetDll_XHttpResetPerfCounters
+  xe::be<uint64_t>
+      unk5;  // 0x14, sz:0x8, set to 0 by NetDll_XHttpResetPerfCounters
+};
+static_assert_size(X_PERFORMANCE_COUNTERS, 0x1C);
+#pragma pack(pop)
+
+struct X_HTTP_OBJECT {
+  xe::be<uint32_t> caller_type;  // 0x0, sz:0x4, 1 - title
+  xe::be<uint32_t> refcount;     // 0x4, sz:0x4
+  xe::be<uint32_t> unk2;         // 0x8, sz:0x4
+  xe::be<uint32_t>
+      unk3;  // 0xc, sz:0x4, set to 0 by xeNetDll_XHttpGetPerfCounters &
+             // NetDll_XHttpResetPerfCounters
+  X_PERFORMANCE_COUNTERS perf;  // 0x10, sz:0x1c
+};
+static_assert_size(X_HTTP_OBJECT, 0x2C);
 
 void LoadSockaddr(const uint8_t* ptr, sockaddr* out_addr) {
   out_addr->sa_family = xe::load_and_swap<uint16_t>(ptr + 0);
@@ -639,6 +664,8 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
     auto dns_guest = kernel_memory()->SystemHeapAlloc(sizeof(XNDNS));
     auto dns = kernel_memory()->TranslateVirtual<XNDNS*>(dns_guest);
     dns->status = 1;  // non-zero = error
+    kernel_state()->GetKernelModule<XamModule>("xam.xex")->AddXNetBlock(
+        XamModule::XNetBlock::kDns, dns_guest);
     *pdns = dns_guest;
   }
   if (event_handle) {
@@ -656,10 +683,15 @@ dword_result_t NetDll_XNetDnsRelease_entry(dword_t caller,
   if (!dns) {
     return X_STATUS_INVALID_PARAMETER;
   }
+  // A block the title did not get from XNet stays the title's.
+  if (!kernel_state()->GetKernelModule<XamModule>("xam.xex")->RemoveXNetBlock(
+          XamModule::XNetBlock::kDns, dns.guest_address())) {
+    return 0;
+  }
   kernel_memory()->SystemHeapFree(dns.guest_address());
   return 0;
 }
-DECLARE_XAM_EXPORT1(NetDll_XNetDnsRelease, kNetworking, kStub);
+DECLARE_XAM_EXPORT1(NetDll_XNetDnsRelease, kNetworking, kImplemented);
 
 dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
                                                  dword_t event_handle,
@@ -669,6 +701,8 @@ dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
     auto qos_guest = kernel_memory()->SystemHeapAlloc(sizeof(XNQOS));
     auto qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_guest);
     qos->count = qos->count_pending = 0;
+    kernel_state()->GetKernelModule<XamModule>("xam.xex")->AddXNetBlock(
+        XamModule::XNetBlock::kQos, qos_guest);
     *pqos = qos_guest;
   }
   if (event_handle) {
@@ -685,6 +719,10 @@ dword_result_t NetDll_XNetQosRelease_entry(dword_t caller,
                                            pointer_t<XNQOS> qos) {
   if (!qos) {
     return X_STATUS_INVALID_PARAMETER;
+  }
+  if (!kernel_state()->GetKernelModule<XamModule>("xam.xex")->RemoveXNetBlock(
+          XamModule::XNetBlock::kQos, qos.guest_address())) {
+    return 0;
   }
   kernel_memory()->SystemHeapFree(qos.guest_address());
   return 0;
@@ -714,6 +752,58 @@ dword_result_t NetDll_inet_addr_entry(lpstring_t addr_ptr) {
   return xe::byte_swap(addr);
 }
 DECLARE_XAM_EXPORT1(NetDll_inet_addr, kNetworking, kImplemented);
+
+dword_result_t NetDll_XHttpStartup_entry(dword_t caller, dword_t reserved,
+                                         dword_t reserved_ptr,
+                                         const ppc_context_t& ctx) {
+  // All created X_HTTP_OBJECTs' pointers are saved into a global array where
+  // other http functions use the xnc to recall them from. ex)
+  // X_HTTP_OBJECT_PTR_ARRAY[xnc]
+  // if caller == 2 use XamAllocEx(0x20b00000, 0x5000000, sizeof(X_HTTP_OBJECT),
+  // &object); if it returns error use XThread::SetLastError(0xE). Use
+  // xboxkrnl::xeAllocatePoolTypeWithTag if caller != 2 with tag = 0x48545450,
+  // and pool_selector = 1 Increase global count of existing xhttp objects when
+  // made. Sets new X_HTTP_OBJECT caller_type = caller, refcount = 1, unk3 = 0,
+  // & zeros object->perf calls NetDll_WSAStartup here where if the error
+  // returned is 0x2726, then it calls NetDll_WSACleanup and remove the
+  // X_HTTP_OBJECT from array and call XamFree or ExFreePool to remove it from
+  // memory. Use the returned error in SetLastError
+
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return 1;
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpStartup, kNetworking, kStub);
+
+dword_result_t NetDll_XHttpOpen_entry(dword_t caller, lpstring_t user_agent,
+                                      dword_t access_type,
+                                      lpstring_t proxy_name,
+                                      lpstring_t proxy_bypass, dword_t flags) {
+  // retrieves xhttp directly from array X_HTTP_OBJECT_PTR_ARRAY[xnc]
+  if ((access_type != 0 && access_type != 1 && access_type != 3) ||
+      proxy_bypass) {
+    XThread::SetLastError(X_ERROR_INVALID_PARAMETER);
+  }
+
+  XThread::SetLastError(X_ERROR_NOT_SUPPORTED);  // Until properly implemented
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpOpen, kNetworking, kStub);
+
+dword_result_t NetDll_XHttpConnect_entry(dword_t caller, dword_t session_handle,
+                                         lpstring_t server_name, dword_t port,
+                                         dword_t flags) {
+  // XHttpOpen always fails, so there is never a valid session.
+  XThread::SetLastError(12018);  // ERROR_XHTTP_INCORRECT_HANDLE_TYPE
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpConnect, kNetworking, kStub);
+
+dword_result_t NetDll_XHttpDoWork_entry(dword_t caller, dword_t session_handle,
+                                        dword_t wait_ms) {
+  XThread::SetLastError(12018);  // ERROR_XHTTP_INCORRECT_HANDLE_TYPE
+  return 0;
+}
+DECLARE_XAM_EXPORT2(NetDll_XHttpDoWork, kNetworking, kStub, kHighFrequency);
 
 dword_result_t NetDll_socket_entry(dword_t caller, dword_t af, dword_t type,
                                    dword_t protocol) {
@@ -1382,6 +1472,70 @@ dword_result_t NetDll_XNetUnregisterKey_entry(dword_t caller,
   return 0;
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetUnregisterKey, kNetworking, kStub);
+
+// XAuth only starts with a profile signed in to Live.
+dword_result_t XampXAuthStartup_entry(lpdword_t settings) {
+  return settings && *settings == 8 ? 0x80158406 : 0x80158401;
+}
+DECLARE_XAM_EXPORT1(XampXAuthStartup, kNetworking, kStub);
+
+void XampXAuthShutdown_entry(lpdword_t count_ptr) {
+  if (count_ptr) {
+    *count_ptr = 0;
+  }
+}
+DECLARE_XAM_EXPORT1(XampXAuthShutdown, kNetworking, kStub);
+
+dword_result_t XampXAuthGetTitleBuffer_entry() { return 0; }
+DECLARE_XAM_EXPORT1(XampXAuthGetTitleBuffer, kNetworking, kStub);
+
+dword_result_t XNetLogonGetMachineID_entry(lpqword_t machine_id_ptr) {
+  if (machine_id_ptr) {
+    *machine_id_ptr = 0;
+  }
+  return 0x80151802;  // X_ERROR_LOGON_NOT_LOGGED_ON
+}
+DECLARE_XAM_EXPORT1(XNetLogonGetMachineID, kNetworking, kStub);
+
+// No peer or title server can be reached: 10050 is WSAENETDOWN and status 3 a
+// lost connection.
+dword_result_t NetDll_XNetConnect_entry(dword_t caller, dword_t in_addr) {
+  return 10050;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetConnect, kNetworking, kStub);
+
+dword_result_t NetDll_XNetGetConnectStatus_entry(dword_t caller,
+                                                 dword_t in_addr) {
+  return 3;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetGetConnectStatus, kNetworking, kStub);
+
+dword_result_t NetDll_XNetServerToInAddr_entry(dword_t caller, dword_t server,
+                                               dword_t service_id,
+                                               lpdword_t in_addr) {
+  if (in_addr) {
+    *in_addr = 0;
+  }
+  return 10050;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetServerToInAddr, kNetworking, kStub);
+
+dword_result_t NetDll_XNetTsAddrToInAddr_entry(dword_t caller, lpvoid_t address,
+                                               dword_t service_id,
+                                               lpvoid_t key_id,
+                                               lpdword_t in_addr) {
+  if (in_addr) {
+    *in_addr = 0;
+  }
+  return 10050;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetTsAddrToInAddr, kNetworking, kStub);
+
+dword_result_t NetDll_XNetUnregisterInAddr_entry(dword_t caller,
+                                                 dword_t in_addr) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XNetUnregisterInAddr, kNetworking, kStub);
 
 }  // namespace xam
 }  // namespace kernel

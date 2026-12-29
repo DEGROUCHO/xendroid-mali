@@ -2,12 +2,19 @@ package xendroid.compose.ui.library
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.mutableIntStateOf
 import coil.network.HttpException
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Xbox 360 Marketplace artwork by title id, from the open x360db archive
@@ -30,7 +37,8 @@ internal object GameArt {
     /** Share of a box art's height taken by the white "XBOX 360" header of the case. */
     const val CASE_HEADER = 0.13f
 
-    /** Bumped whenever a missing picture is learnt, so whatever reads it re-picks its source. */
+    /** Bumped whenever a missing picture is learnt, or the network comes back after a failed
+     *  download, so whatever reads it re-picks its source. */
     val missingVersion = mutableIntStateOf(0)
 
     // Pictures the archive does not have, learnt from its 404s and kept across launches: a game
@@ -73,7 +81,28 @@ internal object GameArt {
         val id = idOf(titleId) ?: return@apply
         listener(onError = { _, result ->
             if ((result.throwable as? HttpException)?.response?.code == 404) markMissing(context, id, kind)
+            else if (result.throwable is IOException) retryOnceOnline(context)
         })
+    }
+
+    private val waiting = AtomicBoolean()
+
+    /** A download that failed because the phone was offline is asked again once, when a working
+     *  network appears: the first launch often happens without one. */
+    private fun retryOnceOnline(context: Context) {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+        fun NetworkCapabilities?.works() = this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        // Online already: the server is the problem, and asking again at once would not help.
+        if (cm.getNetworkCapabilities(cm.activeNetwork).works() || !waiting.compareAndSet(false, true)) return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    if (!capabilities.works() || !waiting.compareAndSet(true, false)) return
+                    runCatching { cm.unregisterNetworkCallback(this) }
+                    missingVersion.intValue++
+                }
+            }, Handler(Looper.getMainLooper()))
+        }.onFailure { waiting.set(false) }
     }
 
     /** Box art: the archive's JPEG, else its PNG. Decoded once at up to 600 px wide (the PNG

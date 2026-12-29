@@ -540,6 +540,11 @@ class PosixConditionBase {
   // Number of parked WaitMultiple threads that include this object.
   std::atomic<uint32_t> multi_wait_refs_{0};
 
+  // Counts the releases that free every waiter at once: setting a manual-reset
+  // event. A waiter that saw the count change is released even if the event was
+  // reset before it ran (SetEvent then ResetEvent used to lose it).
+  std::atomic<uint32_t> release_count_{0};
+
   // Registers the caller against every handle it is waiting on, so a signal
   // knows whether waking the shared condvar can possibly help.
   class MultiWaitRegistration {
@@ -574,6 +579,16 @@ class PosixConditionBase {
     }
 
     MultiWaitRegistration registration(handles);
+
+    // What each object's release count was when the wait started.
+    std::vector<uint32_t> release_counts;
+    if (!wait_all) {
+      release_counts.reserve(handles.size());
+      for (auto* handle : handles) {
+        release_counts.push_back(
+            handle->release_count_.load(std::memory_order_acquire));
+      }
+    }
 
     // For multiple handles, we need to poll since we can't wait on multiple
     // condition variables simultaneously. This is a limitation of the POSIX
@@ -685,7 +700,9 @@ class PosixConditionBase {
       } else {
         // For wait_any, check if ANY is signaled.
         for (size_t i = 0; i < handles.size(); ++i) {
-          if (handles[i]->signaled()) {
+          if (handles[i]->signaled() ||
+              handles[i]->release_count_.load(std::memory_order_acquire) !=
+                  release_counts[i]) {
             first_signaled = i;
             condition_met = true;
             break;
@@ -780,6 +797,9 @@ class PosixCondition<Event> : public PosixConditionBase {
     auto lock = GuardedLock();
     if (manual_reset_ || !AutoResetEventHandoff()) {
       signal_ = true;
+      if (manual_reset_) {
+        release_count_.fetch_add(1, std::memory_order_release);
+      }
       NotifyAll();
       return true;
     }
@@ -865,8 +885,14 @@ class PosixCondition<Event> : public PosixConditionBase {
   WaitResult WaitLocked(std::unique_lock<std::mutex>& lock,
                         std::chrono::milliseconds timeout) {
     if (manual_reset_ || !AutoResetEventHandoff()) {
-      // Plain latch; legacy auto-reset consumes on wake.
-      auto predicate = [this] { return signal_; };
+      // Plain latch; legacy auto-reset consumes on wake. The count only moves
+      // for manual-reset events.
+      const uint32_t release_count =
+          release_count_.load(std::memory_order_relaxed);
+      auto predicate = [this, release_count] {
+        return signal_ ||
+               release_count_.load(std::memory_order_relaxed) != release_count;
+      };
       bool executed;
       if (predicate()) {
         executed = true;
@@ -978,6 +1004,13 @@ class PosixCondition<Event> : public PosixConditionBase {
   }
 
  public:
+  bool manual_reset() const { return manual_reset_; }
+  EventInfo Query() {
+    auto lock = GuardedLock();
+    // EVENT_TYPE: NotificationEvent = 0, SynchronizationEvent = 1.
+    return EventInfo{manual_reset_ ? 0u : 1u, signal_ ? 1u : 0u};
+  }
+
   // Lock-free peek for zero-timeout polls: a stale answer is one the poll
   // could have got a moment earlier.
   bool PeekSignaled() const {
@@ -1950,11 +1983,7 @@ class PosixEvent final : public PosixConditionHandle<Event> {
   void Set() override { handle_.Signal(); }
   void Reset() override { handle_.Reset(); }
   bool MaybeSignaled() const override { return handle_.PeekSignaled(); }
-  EventInfo Query() override {
-    EventInfo result{};
-    assert_always();
-    return result;
-  }
+  EventInfo Query() override { return handle_.Query(); }
   void Pulse() override {
     using namespace std::chrono_literals;
     // The sleep below blocked the pulsing thread (a whole guest CPU thread,
@@ -1963,8 +1992,12 @@ class PosixEvent final : public PosixConditionHandle<Event> {
       return;
     }
     handle_.Signal();
-    MaybeYield();
-    Sleep(10us);
+    if (!handle_.manual_reset()) {
+      MaybeYield();
+      Sleep(10us);
+    }
+    // The waiters of a manual-reset event are released by its count, whenever
+    // they get to run.
     handle_.Reset();
   }
 };
@@ -2168,6 +2201,8 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
 #endif
   {
     std::unique_lock lock(thread->handle_.state_mutex_);
+    // pthread_create may store it only after this thread has run.
+    thread->handle_.thread_ = pthread_self();
     // Arm suspend_count_ in the same lock that publishes kSuspended, else a
     // Resume() can land between, see count==0, bail, and wedge us at the gate.
     if (create_suspended) {

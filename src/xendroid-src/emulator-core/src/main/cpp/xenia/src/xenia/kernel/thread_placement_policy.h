@@ -41,6 +41,12 @@ struct ThreadPlacementPolicy {
     uint32_t tight_frames = 0;
     // The thermal governor reports a hot device.
     bool hot = false;
+    // The host holds the fast cores well below their clock while they are busy:
+    // the chip is at its power or temperature limit.
+    bool throttled = false;
+    // With |throttled|, also move the threads that do little work even though
+    // frames have no spare time.
+    bool light_when_throttled = false;
     // The frames are not gameplay (loading screen, menu, film): what the
     // threads wait for is not bound to them.
     bool loading = false;
@@ -144,6 +150,40 @@ struct ThreadPlacementPolicy {
         state.holdoff_until_ms = in.now_ms + state.holdoff_ms;
       }
       state.calm_seconds = 0;
+      if (in.throttled && !in.loading) {
+        // The fast cores are out of power, not out of time: what the light
+        // threads burn there is taken from the threads the frame waits for.
+        uint32_t restricted = spinner_mask;
+        if (in.light_when_throttled) {
+          uint32_t budget = spinner_budget;
+          for (int pass = 0; pass < kThreads; ++pass) {
+            int best = -1;
+            uint32_t best_cost = 0;
+            for (int i = 0; i < kThreads; ++i) {
+              const bool was = (state.restricted_mask >> i) & 1;
+              if (i == in.presenter || !in.present[i] ||
+                  ((restricted >> i) & 1) ||
+                  in.work_percent[i] >=
+                      (was ? in.leave_percent : in.enter_percent)) {
+                continue;
+              }
+              const uint32_t cost =
+                  was ? in.util_percent[i]
+                      : in.util_percent[i] * 100 / slow_speed;
+              if (best < 0 || cost < best_cost) {
+                best = i;
+                best_cost = cost;
+              }
+            }
+            if (best < 0 || best_cost > budget) {
+              break;
+            }
+            budget -= best_cost;
+            restricted |= uint32_t(1) << best;
+          }
+        }
+        return finish(restricted, spinner_clamped, "fast cores throttled");
+      }
       // With frames short of time everything stays where the host scheduler
       // puts it - a worker spinning between two short jobs is what makes the
       // next one start at once - unless the device is hot, when the lower

@@ -233,6 +233,8 @@ class KernelState {
   bool IsKernelModule(const std::string_view name);
   bool IsModuleLoaded(const std::string_view name);
   bool HasUserModules();
+  // The loaded title module whose image contains the address, or null.
+  object_ref<UserModule> GetUserModuleForAddress(uint32_t address);
   object_ref<XModule> GetModule(const std::string_view name,
                                 bool user_only = false);
 

@@ -13,9 +13,11 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <span>
+#include <thread>
 #include <unordered_map>
 
 #include "xenia/base/hash.h"
@@ -200,6 +202,12 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   // processor.
   bool Initialize(uint32_t shared_memory_binding_count);
   void Shutdown(bool from_destructor = false);
+
+  // The pipelines of this cache are the same for all titles, and are created
+  // on the GPU thread when a draw needs them, so their binaries are kept.
+  void InitializePipelineStorage(const std::filesystem::path& cache_root);
+  // Saves the binaries once no pipeline has been created for a while.
+  void MaybeSavePipelineStorage();
   void ClearCache() override;
 
   void CompletedSubmissionUpdated();
@@ -244,7 +252,20 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   // from the immutable R32 image, so no mutable RT lease/COW is needed.
   bool EnsureDepthSurfacePipeline();
   bool EnsureDepthMaterializePipeline();
-  bool EnsureColorSurfacePipeline(VulkanTextureCache::ColorSurfaceKind kind);
+  // vulkan_color_surface_resolve_convert: the source is a 32bpp unorm or 7e3
+  // render target, scaled and clamped by the push constants.
+  enum ColorSurfaceConvert : uint32_t {
+    kColorSurfaceRaw,
+    kColorSurfaceConvert1x,
+    // Of a 4x surface kept as a 1x image of twice the size.
+    kColorSurfaceConvert4xSample,
+    kColorSurfaceConvert4xAverage,
+    kColorSurfaceConvertCount,
+  };
+  bool EnsureColorSurfacePipeline(
+      VulkanTextureCache::ColorSurfaceKind kind,
+      ColorSurfaceConvert convert = kColorSurfaceRaw);
+  void LogResolveTable(const draw_util::ResolveInfo& info, const char* path);
   bool EnsureColorMaterializePipeline(
       VulkanTextureCache::ColorSurfaceKind kind);
   bool DrawColorSurfaceResolve(const draw_util::ResolveInfo& info,
@@ -294,6 +315,12 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       [VulkanTextureCache::kColorSurfaceKindCount] = {};
   bool color_surface_pipeline_attempted_
       [VulkanTextureCache::kColorSurfaceKindCount] = {};
+  VkPipeline color_surface_convert_pipeline_
+      [VulkanTextureCache::kColorSurfaceKindCount]
+      [kColorSurfaceConvertCount] = {};
+  bool color_surface_convert_pipeline_attempted_
+      [VulkanTextureCache::kColorSurfaceKindCount]
+      [kColorSurfaceConvertCount] = {};
   VkPipeline color_materialize_pipeline_
       [VulkanTextureCache::kColorSurfaceKindCount] = {};
   void RecordDepthSurfaceTextureHit(uint64_t payload) {
@@ -1662,6 +1689,21 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   // buffer. VK_NULL_HANDLE if failed to create.
   std::unordered_map<DumpPipelineKey, VkPipeline, DumpPipelineKey::Hasher>
       dump_pipelines_;
+
+  // vkCreate*Pipelines through storage_pipeline_cache_, counted for the log.
+  VkResult CreateStoredPipeline(const VkGraphicsPipelineCreateInfo& create_info,
+                                VkPipeline* pipeline_out);
+  VkResult CreateStoredPipeline(const VkComputePipelineCreateInfo& create_info,
+                                VkPipeline* pipeline_out);
+  void NoteStoredPipeline(uint64_t start_us);
+  void SavePipelineStorage();
+  VkPipelineCache storage_pipeline_cache_ = VK_NULL_HANDLE;
+  std::filesystem::path pipeline_storage_path_;
+  std::thread pipeline_storage_save_thread_;
+  bool pipeline_storage_dirty_ = false;
+  uint64_t pipeline_storage_last_creation_us_ = 0;
+  uint32_t pipeline_storage_creation_count_ = 0;
+  uint64_t pipeline_storage_creation_us_ = 0;
 
   // Temporary storage for Resolve.
   std::vector<Transfer> clear_transfers_[2];

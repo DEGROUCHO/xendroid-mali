@@ -145,11 +145,11 @@ void HostThreadExitCleanupThunk(void* argument) {
 
 bool XThread::IsInThread() { return Thread::IsInThread(); }
 
-bool XThread::IsInThread(XThread* other) {
+XE_FIBER_TLS_ACCESS bool XThread::IsInThread(XThread* other) {
   return current_xthread_tls_ == other;
 }
 
-XThread* XThread::GetCurrentThread() {
+XE_FIBER_TLS_ACCESS XThread* XThread::GetCurrentThread() {
   XThread* thread = reinterpret_cast<XThread*>(current_xthread_tls_);
   if (!thread) {
     assert_always("Attempting to use guest stuff from a non-guest thread.");
@@ -157,7 +157,7 @@ XThread* XThread::GetCurrentThread() {
   return thread;
 }
 
-XThread* XThread::GetCurrentFiberThread() {
+XE_FIBER_TLS_ACCESS XThread* XThread::GetCurrentFiberThread() {
   XThread* thread = current_xthread_tls_;
   return (thread && thread->fiber_) ? thread : nullptr;
 }
@@ -614,6 +614,8 @@ X_STATUS XThread::Exit(int exit_code) {
                                   old_irql);
 
   kernel_state()->OnThreadExit(this);
+  // A wait for the loader lock or in DllMain marked us running again.
+  kthread->thread_state = KTHREAD_STATE_TERMINATED;
 
   // Notify processor of our exit.
   emulator()->processor()->OnThreadExit(thread_id_);
@@ -646,6 +648,12 @@ X_STATUS XThread::Exit(int exit_code) {
 }
 
 X_STATUS XThread::Terminate(int exit_code) {
+  // Create() failed before giving it a host thread or fiber. It stays in the
+  // object table, so terminating all threads reaches it, but nothing runs it.
+  if (!thread_ && !fiber_) {
+    return X_STATUS_SUCCESS;
+  }
+
   // TODO(benvanik): inform the profiler that this thread is exiting.
 
   // Set exit code.
@@ -1278,9 +1286,15 @@ X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
   if (fiber_) {
     // Bump the guest suspend count and let the dispatcher act on it, at our
     // next pick-up for a self-suspend or the target's next yield otherwise.
-    uint8_t previous =
-        reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count)
-            ->fetch_add(1);
+    auto* count =
+        reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count);
+    uint8_t previous = count->load();
+    do {
+      if (previous >= kMaxSuspendCount) {
+        return X_STATUS_SUSPEND_COUNT_EXCEEDED;
+      }
+    } while (!count->compare_exchange_weak(previous,
+                                           static_cast<uint8_t>(previous + 1)));
     if (out_suspend_count) {
       *out_suspend_count = previous;
     }
@@ -1290,20 +1304,22 @@ X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
     return X_STATUS_SUCCESS;
   }
 
-  uint8_t previous_suspend_count =
-      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count)
-          ->fetch_add(1);
+  auto suspend_count =
+      reinterpret_cast<std::atomic_uint8_t*>(&guest_thread->suspend_count);
+  uint8_t previous_suspend_count = suspend_count->load();
+  do {
+    if (previous_suspend_count >= kMaxSuspendCount) {
+      return X_STATUS_SUSPEND_COUNT_EXCEEDED;
+    }
+  } while (!suspend_count->compare_exchange_weak(previous_suspend_count,
+                                                 previous_suspend_count + 1));
+
   if (out_suspend_count) {
     *out_suspend_count = previous_suspend_count;
   }
+
   // If we are suspending ourselves, we can't hold the lock.
   uint32_t unused_host_suspend_count = 0;
-
-  // If we had suspend count wrap around and go back to 0 then thread is not
-  // suspended.
-  if (guest_thread->suspend_count == 0) {
-    return X_STATUS_SUCCESS;
-  }
 
   if (thread_ && thread_->Suspend(&unused_host_suspend_count)) {
     return X_STATUS_SUCCESS;

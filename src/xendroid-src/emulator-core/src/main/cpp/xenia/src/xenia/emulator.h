@@ -551,6 +551,8 @@ class Emulator {
   std::atomic<bool> paused_;
   bool restoring_;
   bool relaunching_ = false;
+  // Held for a whole RelaunchTitle.
+  std::mutex relaunch_mutex_;
   threading::Fence restore_fence_;  // Fired on restore finish.
 
   // Persisted across Shutdown/Setup for relaunch.

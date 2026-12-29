@@ -9,6 +9,8 @@
 
 #include "xenia/vfs/devices/host_path_file.h"
 
+#include "xenia/base/math.h"
+#include "xenia/vfs/device.h"
 #include "xenia/vfs/devices/host_path_entry.h"
 
 namespace xe {
@@ -55,6 +57,15 @@ X_STATUS HostPathFile::WriteSync(std::span<const uint8_t> buffer,
 
   if (file_handle_->Write(byte_offset, buffer.data(), buffer.size(),
                           out_bytes_written)) {
+    // A write past the end grows the size the entry reports, which a directory
+    // listing reads without asking the host.
+    auto entry = static_cast<HostPathEntry*>(entry_);
+    const size_t end = byte_offset + *out_bytes_written;
+    if (end > entry->size_ && !entry->reported_size_fixed_) {
+      entry->size_ = end;
+      entry->allocation_size_ =
+          xe::round_up(end, entry->device()->bytes_per_sector());
+    }
     return X_STATUS_SUCCESS;
   } else {
     return X_STATUS_END_OF_FILE;

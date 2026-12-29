@@ -15,8 +15,10 @@
 #include <algorithm>
 #include <cstring>
 #include <chrono>
+#include <thread>
 
 #include "xenia/base/assert.h"
+#include "xenia/base/clock.h"
 #include "xenia/base/cp_wait_stats.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
@@ -36,7 +38,18 @@ DECLARE_string(readback_resolve);
 DECLARE_bool(log_cp_wait_stats);
 DECLARE_bool(shared_memory_unwatch_dynamic_pages);
 DECLARE_bool(vulkan_pass_head_overlap);
+DECLARE_bool(vulkan_surface_readback_history);
 DECLARE_bool(vulkan_surface_skip_cpu_read);
+
+DEFINE_bool(
+    readback_resolve_uma_nonblocking, true,
+    "With readback_resolve_uma_provider: when the CPU reads a resolve the GPU "
+    "has not finished yet, submit it and keep executing commands until it is "
+    "done, instead of stopping the command processor (which leaves the GPU "
+    "without work afterwards). The reading thread waits the same way and gets "
+    "the same bytes.",
+    "GPU");
+UPDATE_from_bool(readback_resolve_uma_nonblocking, 2026, 12, 29, 5, false);
 
 DEFINE_bool(log_depth_materialize_callers, false,
             "With vulkan_texture_from_render_target, add the call stacks "
@@ -253,8 +266,8 @@ bool VulkanSharedMemory::Initialize() {
         buffer_memory_requirements.memoryTypeBits;
     // Map for direct CPU readback when a host-visible type is available, so
     // resolve readback needs no staging copy. Prefer cached-coherent, accept
-    // cached non-coherent; never map uncached (CPU reads are slower than
-    // staging). Test this buffer's own candidate types - a whole-device test
+    // cached non-coherent; map uncached only if there's no other way to read
+    // back (CPU reads are slower than staging). Test this buffer's own candidate types - a whole-device test
     // fails on Adreno, whose LAZILY_ALLOCATED type is not host-visible.
     const bool is_uma =
         memory_types.device_local &&
@@ -277,6 +290,22 @@ bool VulkanSharedMemory::Initialize() {
         buffer_host_coherent = true;
       } else if (xe::bit_scan_forward(cached, &buffer_memory_type_)) {
         buffer_host_visible = true;
+      } else if (needs_host_mapping && is_uma &&
+                 !vulkan_device->extensions().ext_EXT_external_memory_host) {
+        // Guest RAM can't be imported either, so without a mapping there would
+        // be no resolve readback at all, and titles reading their render
+        // targets on the CPU would get stale data. Slow reads are better.
+        const uint32_t uncached_coherent = buffer_memory_type_bits &
+                                           memory_types.device_local &
+                                           memory_types.host_visible &
+                                           memory_types.host_coherent;
+        if (xe::bit_scan_forward(uncached_coherent, &buffer_memory_type_)) {
+          buffer_host_visible = true;
+          buffer_host_coherent = true;
+          XELOGW(
+              "Shared memory: no cached host-visible memory type, reading "
+              "resolves back through uncached memory");
+        }
       }
     }
     XELOGI(
@@ -440,8 +469,20 @@ void VulkanSharedMemory::AwaitDepthSurfaces(
     depth_request_pending_.store(true, std::memory_order_release);
     lock.unlock();
     command_processor_.WakeForMemoryRequest();
-    while (depth_request_pending_.load(std::memory_order_acquire))
-      std::this_thread::yield();
+    if (cvars::readback_resolve_uma_nonblocking) {
+      // Up to milliseconds of GPU work away: don't burn the core for them.
+      uint32_t spins = 0;
+      while (depth_request_pending_.load(std::memory_order_acquire)) {
+        if (++spins < 64) {
+          std::this_thread::yield();
+        } else {
+          std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+      }
+    } else {
+      while (depth_request_pending_.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    }
     lock.lock();
     // Another resolve may have published while this thread was unlocked.
   }
@@ -455,6 +496,10 @@ void VulkanSharedMemory::PrepareForCpuAccess(uint32_t start, uint32_t length) {
 void VulkanSharedMemory::ServiceDepthRequests() {
   if (!depth_request_pending_.load(std::memory_order_acquire) ||
       depth_materializing_) return;
+  if (cvars::readback_resolve_uma_nonblocking) {
+    ServiceDepthRequestsNonBlocking();
+    return;
+  }
   auto lock = global_critical_region::AcquireDirect();
   // Materialize scans without keeping iterators over GPU completion callbacks.
   // Clearing the flag while holding the lock cannot lose a CPU request.
@@ -470,6 +515,82 @@ void VulkanSharedMemory::ServiceDepthRequests() {
   depth_request_pending_.store(false, std::memory_order_release);
 }
 
+void VulkanSharedMemory::ServiceDepthRequestsNonBlocking() {
+  // Called for every packet: while only waiting for the GPU, look again after a
+  // few packets' worth of time.
+  const uint64_t now = Clock::host_tick_count_raw();
+  if (depth_requests_awaiting_ && now < depth_next_poll_tick_) return;
+  uint64_t completed = command_processor_.UpdateAndGetCompletedSubmission();
+  bool submit_failed = false;
+  auto lock = global_critical_region::AcquireDirect();
+  for (;;) {
+    bool must_submit = false, awaiting = false;
+    auto it = std::find_if(
+        depth_surfaces_.begin(), depth_surfaces_.end(), [&](const auto& s) {
+          if (!s.pending || !s.requested) return false;
+          if (!s.uma_submission || submit_failed ||
+              completed >= s.uma_submission) {
+            return true;
+          }
+          awaiting = true;
+          must_submit |=
+              s.uma_submission >= command_processor_.GetCurrentSubmission();
+          return false;
+        });
+    if (it != depth_surfaces_.end()) {
+      const uint32_t start = it->start, length = it->length;
+      lock.unlock();
+      MaterializeDepthSurfaces(start, length);
+      lock.lock();
+      continue;
+    }
+    if (must_submit) {
+      const uint64_t submission = command_processor_.GetCurrentSubmission();
+      lock.unlock();
+      // The resolve is still being recorded with: send it off.
+      if (!command_processor_.EndSubmission(false) ||
+          !command_processor_.BeginSubmission(false) ||
+          command_processor_.GetCurrentSubmission() <= submission) {
+        submit_failed = true;
+      }
+      completed = command_processor_.UpdateAndGetCompletedSubmission();
+      lock.lock();
+      continue;
+    }
+    depth_requests_awaiting_ = awaiting;
+    if (awaiting) {
+      ++uma_provider_stats_.nonblocking_polls;
+      static const uint64_t poll_ticks =
+          std::max(Clock::host_tick_frequency_raw() / 33333, uint64_t(1));
+      depth_next_poll_tick_ = Clock::host_tick_count_raw() + poll_ticks;
+    } else {
+      depth_request_pending_.store(false, std::memory_order_release);
+    }
+    return;
+  }
+}
+
+void VulkanSharedMemory::FinishRequestedUmaResolves(uint32_t start,
+                                                    uint32_t length) {
+  for (;;) {
+    uint32_t record_start = 0, record_length = 0;
+    {
+      auto lock = global_critical_region::AcquireDirect();
+      for (const auto& s : depth_surfaces_) {
+        if (s.pending && s.requested && s.uma_submission &&
+            s.start < uint64_t(start) + length &&
+            uint64_t(s.start) + s.length > start) {
+          record_start = s.start;
+          record_length = s.length;
+          break;
+        }
+      }
+    }
+    if (!record_length) return;
+    MaterializeDepthSurfaces(record_start, record_length);
+  }
+}
+
 void VulkanSharedMemory::MaterializeDepthSurfaces(uint32_t start,
                                                  uint32_t length,
                                                  bool for_gpu) {
@@ -482,6 +603,16 @@ void VulkanSharedMemory::MaterializeDepthSurfaces(uint32_t start,
   }
   auto lock = global_critical_region::AcquireDirect();
   if (depth_materializing_) return;
+  // Everything is written back when pausing: no reader to learn from.
+  auto note_readback = [&](uint32_t base) {
+    if (!cvars::vulkan_surface_readback_history || length >= kBufferSize ||
+        (surface_readbacks_.size() >= 512 && !surface_readbacks_.count(base))) {
+      return;
+    }
+    SurfaceReadback& history = surface_readbacks_[base];
+    history.backoff = std::min(std::max(history.backoff * 2, 32u), 2048u);
+    history.skip = history.backoff;
+  };
   for (size_t i = 0; i < depth_surfaces_.size(); ++i) {
     if (!depth_surfaces_[i].pending || depth_surfaces_[i].start >= uint64_t(start) + length ||
         uint64_t(depth_surfaces_[i].start) + depth_surfaces_[i].length <= start) continue;
@@ -506,6 +637,7 @@ void VulkanSharedMemory::MaterializeDepthSurfaces(uint32_t start,
       depth_surfaces_[i].materialize = {};
       depth_surfaces_[i].discard = {};
       MakeRangeValid(base, size, true);
+      note_readback(base);
       ++depth_provider_stats_.gpu_materializations;
       depth_materializing_ = false;
       continue;
@@ -537,6 +669,7 @@ void VulkanSharedMemory::MaterializeDepthSurfaces(uint32_t start,
                   command_processor_.AwaitAllQueueOperationsCompletion() &&
                   command_processor_.BeginSubmission(false);
     } else {
+      note_readback(base);
       completed = depth_surfaces_[i].materialize(true);
     }
     lock.lock();
@@ -623,6 +756,13 @@ void VulkanSharedMemory::OnCpuRangeAccess(uint32_t start, uint32_t length) {
 }
 
 bool VulkanSharedMemory::ConsumeSurfaceCpuReadSkip(uint32_t start) {
+  if (cvars::vulkan_surface_readback_history) {
+    auto history = surface_readbacks_.find(start);
+    if (history != surface_readbacks_.end() && history->second.skip) {
+      --history->second.skip;
+      return true;
+    }
+  }
   if (!cvars::vulkan_surface_skip_cpu_read) return false;
   auto it = surface_cpu_read_skips_.find(start);
   if (it == surface_cpu_read_skips_.end()) return false;
@@ -657,6 +797,10 @@ bool VulkanSharedMemory::DiscardOverwrittenDepthSurface(
         s.geometry != geometry) continue;
     // The buffer pages stay surface-only (invalid): the caller publishes the
     // new resolve over them, or its compute fallback re-requests the range.
+    if (!s.gpu_materialized && !s.uma_submission) {
+      // Replaced without having been read.
+      surface_readbacks_.erase(start);
+    }
     s.pending = false;
     s.materialize = {};
     if (s.discard) s.discard();
@@ -738,6 +882,12 @@ bool VulkanSharedMemory::PublishUmaResolve(uint32_t start, uint32_t length,
                                            uint64_t submission) {
   if (!length || start >= kBufferSize || length > kBufferSize - start) {
     return false;
+  }
+  // A thread still waits for the previous resolve here: give it those bytes
+  // before the submission with the new ones goes out.
+  if (cvars::readback_resolve_uma_nonblocking && !depth_materializing_ &&
+      depth_request_pending_.load(std::memory_order_acquire)) {
+    FinishRequestedUmaResolves(start, length);
   }
   {
     auto lock = global_critical_region::AcquireDirect();

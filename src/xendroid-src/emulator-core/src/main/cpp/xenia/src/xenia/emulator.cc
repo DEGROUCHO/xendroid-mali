@@ -74,6 +74,7 @@ DECLARE_bool(log_safepoint_pc);
 #include "xenia/vfs/entry.h"
 #include "xenia/vfs/file.h"
 #include "xenia/vfs/virtual_file_system.h"
+#include "xenia/vfs/xex_metadata.h"
 
 #if XE_PLATFORM_xendroid
 #include "third_party/zarchive/include/zarchive/zarchivecommon.h"
@@ -819,6 +820,10 @@ X_STATUS Emulator::LaunchDiscArchive(const std::filesystem::path& path) {
 
 X_STATUS Emulator::LaunchStfsContainer(const std::filesystem::path& path) {
   std::string module_path = FindLaunchModule();
+  // Read ahead of the launch, which starts the title.
+  vfs::Entry* module_entry = file_system_->ResolvePath(module_path);
+  const auto xex =
+      module_entry ? vfs::ExtractXexMetadata(module_entry) : std::nullopt;
   X_STATUS result = CompleteLaunch(path, module_path);
 
   if (result == X_STATUS_NOT_FOUND && !cvars::launch_module.empty()) {
@@ -828,9 +833,11 @@ X_STATUS Emulator::LaunchStfsContainer(const std::filesystem::path& path) {
   auto* container = dynamic_cast<vfs::XContentContainerDevice*>(
       file_system_->GetDevice("\\Device\\Package_0"));
   const uint32_t content_type = container ? container->content_type() : 0;
-  // A disc rip installed to the HDD still runs as a disc title.
+  // A disc rip installed to the HDD still runs as a disc title, and so does one
+  // converted to Games on Demand.
   const bool is_disc_content =
-      content_type == static_cast<uint32_t>(XContentType::kInstalledGame);
+      content_type == static_cast<uint32_t>(XContentType::kInstalledGame) ||
+      (xex && xex->RunsFromDiscOnly());
   kernel_state_->deployment_type_ = is_disc_content
                                         ? XDeploymentType::kOpticalDisc
                                         : XDeploymentType::kDownload;
@@ -1613,6 +1620,11 @@ void Emulator::RelaunchTitle(const std::string& host_path,
       "RelaunchTitle: starting full in-process relaunch, target={}, module={}",
       host_path, launch_module);
 
+  // A title may launch another one as soon as it starts, while the relaunch
+  // that started it is still finishing: its end must not clear relaunching_
+  // under this one, or the window keeps the presenter being destroyed.
+  std::lock_guard<std::mutex> relaunch_lock(relaunch_mutex_);
+
   // Tell WaitUntilExit not to fire on_exit when main thread dies.
   relaunching_ = true;
 
@@ -1757,7 +1769,10 @@ void Emulator::RelaunchTitle(const std::string& host_path,
   // by LaunchPath -> the disc Launch* overload) can resolve the sibling off the
   // re-mounted disc. Real-path mode re-opens the title from last_launch_path_
   // (stashed by LaunchPath at boot), so this matches the boot flow.
-  if (cvars::launch_module.empty() && !host_path.empty()) {
+  // Not for a container: an empty module is its default executable there.
+  if (cvars::launch_module.empty() && !host_path.empty() &&
+      xe::utf8::lower_ascii(
+          xe::path_to_utf8(xe::to_path(host_path).extension())) == ".xex") {
     cvars::launch_module = xe::path_to_utf8(xe::to_path(host_path).filename());
     XELOGI("RelaunchTitle: derived launch_module='{}' from host_path basename",
            cvars::launch_module);

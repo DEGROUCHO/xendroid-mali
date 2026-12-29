@@ -2,11 +2,12 @@
 
 package xendroid.compose.ui.library
 
-import xendroid.compose.l10n
-
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.BlurMaskFilter
+import android.os.Build
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animate
@@ -17,6 +18,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,15 +31,19 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -56,8 +62,10 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -66,37 +74,45 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.draw.blur
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.geometry.CornerRadius
-import android.graphics.BlurMaskFilter
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
@@ -113,23 +129,18 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.offset
-import androidx.compose.animation.Crossfade
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.staticCompositionLocalOf
-import coil.compose.AsyncImagePainter
-import coil.compose.rememberAsyncImagePainter
-import kotlinx.coroutines.delay
-import xendroid.compose.ui.theme.XdFont
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -139,32 +150,25 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import xendroid.compose.data.Game
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.rememberUpdatedState
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.imageLoader
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.geometry.RoundRect
+import coil.request.ImageRequest
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
-import kotlin.math.cos
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import xendroid.compose.data.Game
+import xendroid.compose.l10n
+import xendroid.compose.ui.theme.XdFont
 
 /*
  * Library dashboard in the spirit of the Xbox 360 "New Xbox Experience": the focused game's
@@ -217,7 +221,9 @@ private val NxeColorScheme = darkColorScheme(
     outlineVariant = Color.White.copy(alpha = 0.18f),
 )
 
-private val TileShape = RoundedCornerShape(6.dp)
+private const val TILE_CORNER_DP = 6
+private const val RING_DP = 2                 // the green ring outside the focused case
+private val TileShape = RoundedCornerShape(TILE_CORNER_DP.dp)
 private val IconShape = RoundedCornerShape(percent = 10)
 private val TileBaseBrush = Brush.verticalGradient(listOf(Color(0xFF2B3A2B), Color(0xFF0E160E)))
 private val PrimaryShape = RoundedCornerShape(16.dp)
@@ -240,7 +246,8 @@ private val TILE_ALPHA = floatArrayOf(1f, 1f, 0.85f, 0.5f, 0f)
 private const val TILE_TURN_DEG = 50f       // rotationY of a neighbour at rest
 private const val REFLECTION = 0.3f         // reflection height, in tile heights
 private const val REFLECTION_LANDSCAPE = 0.16f  // shorter on a screen on its side: bigger cards
-private const val REFLECTION_GAP_DP = 5
+private const val REFLECTION_GAP_DP = 2     // the case stands on the floor
+private const val REFLECTION_BLUR_DP = 3
 private const val TILE_WINDOW = 4          // tiles composed on each side of the focused one
 private const val TILE_TAPPABLE = 3        // the outermost slot is fading in/out: not a target
 
@@ -408,7 +415,7 @@ fun NxeDashboard(
     // The backdrop follows the focused game once the flow settles, not every tile of a fling.
     val backdrop = LocalNxeBackdrop.current
     val focusedGame = games.getOrNull(focused)
-    LaunchedEffect(focusedGame?.stableId) {
+    LaunchedEffect(focusedGame?.stableId, focusedGame?.iconCacheName) {
         val game = focusedGame ?: return@LaunchedEffect
         delay(160)
         backdrop?.value = NxeBackdrop(game.stableId, game.titleId, viewModel.iconFileOrFallback(game))
@@ -667,7 +674,7 @@ private fun NxeTile(
 ) {
     val context = LocalContext.current
     // The icon embedded in the game builds the cover until (or instead of) the Marketplace art.
-    val iconModel = remember(game.stableId) { viewModel.iconFileOrFallback(game) }
+    val iconModel = remember(game.stableId, game.iconCacheName) { viewModel.iconFileOrFallback(game) }
     val icon = rememberAsyncImagePainter(remember(iconModel) { ImageRequest.Builder(context).data(iconModel).build() })
     // Re-picked when the archive turns out not to have a picture (the PNG box art, the cover).
     val artVersion = GameArt.missingVersion.intValue
@@ -720,7 +727,7 @@ private fun NxeTile(
                 // Tiles further from the centre sink into the backdrop.
                 .drawWithContent {
                     drawContent()
-                    val dim = (abs(slot - offset.floatValue) * 0.22f).coerceAtMost(0.5f)
+                    val dim = sideDim(slot - offset.floatValue)
                     if (dim > 0f) drawRect(Color.Black.copy(alpha = dim))
                 }
                 .border(
@@ -756,32 +763,87 @@ private fun NxeTile(
                 )
             }
         }
-        // Mirror of the bottom of the case on the floor, fading out.
-        Spacer(
-            Modifier
-                .align(Alignment.TopCenter)
-                .offset { IntOffset(0, (tile + REFLECTION_GAP_DP.dp).roundToPx()) }
-                .size(width, tile * reflection)
-                .graphicsLayer {
-                    compositingStrategy = CompositingStrategy.Offscreen
-                    clip = true
-                }
-                .drawWithCache {
-                    val fade = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.30f), 1f to Color.Transparent,
-                    )
-                    val full = Size(size.width, size.width / GameArt.BOX_ASPECT)
-                    onDrawBehind {
-                        // Case row y lands at full.height - y: its bottom edge on top.
-                        scale(scaleX = 1f, scaleY = -1f, pivot = Offset.Zero) {
-                            translate(top = -full.height) { drawCover(full, icon, art, coverText) }
-                        }
-                        drawRect(fade, blendMode = BlendMode.DstIn)
-                    }
-                },
-        )
+        // The floor mirrors the case with its frame: sharp where it touches the floor, soft and
+        // fainter further down, as on polished glass.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            CaseReflection(tile, reflection, focused, SoftFade, REFLECTION_BLUR_DP.dp, { slot - offset.floatValue }) {
+                drawCover(it, icon, art, coverText)
+            }
+            CaseReflection(tile, reflection, focused, SharpFade, 0.dp, { slot - offset.floatValue }) {
+                drawCover(it, icon, art, coverText)
+            }
+        } else {
+            CaseReflection(tile, reflection, focused, PlainFade, 0.dp, { slot - offset.floatValue }) {
+                drawCover(it, icon, art, coverText)
+            }
+        }
     }
 }
+
+private val SharpFade = arrayOf(0f to 0.50f, 0.12f to 0.32f, 0.30f to 0.10f, 0.50f to 0f)
+private val SoftFade = arrayOf(0f to 0.10f, 0.15f to 0.30f, 0.40f to 0.22f, 0.70f to 0.08f, 1f to 0f)
+private val PlainFade = arrayOf(0f to 0.50f, 0.20f to 0.32f, 0.45f to 0.15f, 0.70f to 0.05f, 1f to 0f)
+
+/** One layer of the mirrored case under a tile: [fade] is its opacity down the floor, [blur]
+ *  how soft it is, [distance] how far the tile is from the centre (it only drives the layer's
+ *  opacity, so a glide never redraws the picture). */
+@Composable
+private fun BoxScope.CaseReflection(
+    tile: Dp,
+    reflection: Float,
+    focused: Boolean,
+    fade: Array<Pair<Float, Float>>,
+    blur: Dp,
+    distance: () -> Float,
+    cover: DrawScope.(Size) -> Unit,
+) {
+    val ring = if (focused) RING_DP.dp else 0.dp
+    Spacer(
+        Modifier
+            .align(Alignment.TopCenter)
+            .offset { IntOffset(0, (tile + ring + REFLECTION_GAP_DP.dp).roundToPx()) }
+            .requiredSize(tile * GameArt.BOX_ASPECT + ring * 2, tile * reflection)
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                clip = true
+                // The same shade as the case above it.
+                alpha = 1f - sideDim(distance())
+                if (blur > 0.dp) renderEffect = BlurEffect(blur.toPx(), blur.toPx(), TileMode.Decal)
+            }
+            .drawWithCache {
+                val out = ring.toPx()
+                val case = Size(size.width - 2 * out, (size.width - 2 * out) / GameArt.BOX_ASPECT)
+                val radius = TILE_CORNER_DP.dp.toPx()
+                val outline = Path().apply {
+                    addRoundRect(RoundRect(0f, 0f, case.width, case.height, CornerRadius(radius)))
+                }
+                val line = (if (focused) 3.dp else 1.dp).toPx()
+                val mask = Brush.verticalGradient(
+                    *fade.map { (at, a) -> at to Color.White.copy(alpha = a) }.toTypedArray(),
+                )
+                onDrawBehind {
+                    // Case row y lands at case.height - y: its bottom edge on top.
+                    scale(scaleX = 1f, scaleY = -1f, pivot = Offset.Zero) {
+                        translate(left = out, top = -case.height - out) {
+                            if (focused) drawFocusRing(case)
+                            clipPath(outline) { cover(case) }
+                            drawRoundRect(
+                                if (focused) Color.White else Color.White.copy(alpha = 0.35f),
+                                topLeft = Offset(line / 2f, line / 2f),
+                                size = Size(case.width - line, case.height - line),
+                                cornerRadius = CornerRadius(radius - line / 2f),
+                                style = Stroke(line),
+                            )
+                        }
+                    }
+                    drawRect(mask, blendMode = BlendMode.DstIn)
+                }
+            },
+    )
+}
+
+/** How much a case at distance [d] from the centre is shaded. */
+private fun sideDim(d: Float): Float = (abs(d) * 0.22f).coerceAtMost(0.5f)
 
 /** The two lines a built cover writes: the game's name and the case header. */
 private class CoverText(val title: TextLayoutResult, val header: TextLayoutResult)
@@ -866,13 +928,18 @@ private fun DrawScope.drawSoftGlow(radius: Float, alpha: Float, blur: Float) {
 }
 
 private fun DrawScope.drawFocusGlow() {
-    val radius = 6.dp.toPx()
-    drawSoftGlow(radius, 0.9f, 26.dp.toPx())
-    val ring = 2.dp.toPx()
+    drawSoftGlow(TILE_CORNER_DP.dp.toPx(), 0.9f, 26.dp.toPx())
+    drawFocusRing(size)
+}
+
+/** The ring outside a case of [case] size at the origin. */
+private fun DrawScope.drawFocusRing(case: Size) {
+    val radius = TILE_CORNER_DP.dp.toPx()
+    val ring = RING_DP.dp.toPx()
     drawRoundRect(
         NxeGreenBright,
         topLeft = Offset(-ring, -ring),
-        size = Size(size.width + 2 * ring, size.height + 2 * ring),
+        size = Size(case.width + 2 * ring, case.height + 2 * ring),
         cornerRadius = CornerRadius(radius + ring),
         style = Stroke(ring * 1.4f),
     )

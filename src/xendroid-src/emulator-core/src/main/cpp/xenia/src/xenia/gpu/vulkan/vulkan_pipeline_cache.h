@@ -224,6 +224,10 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // stream resolves to a created handle - unless vulkan_async_skip_draws is
   // enabled or the startup storage preload is running, in which case it
   // doesn't block and unready pipelines have their draws dropped at replay.
+  // Creates a compute pipeline through the stored pipeline cache, so its
+  // compilation survives restarts. VK_NULL_HANDLE on failure.
+  VkPipeline CreateCachedComputePipeline(
+      const VkComputePipelineCreateInfo& create_info);
   void EndSubmission();
   // Throttled persist of the VkPipelineCache blob. Cheap no-op unless new
   // pipelines were created and the save interval elapsed. Called from
@@ -237,6 +241,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // before state is consumed. This was added so strict ZPD query paths stop
   // racing pipeline compilation and then blocking work on incomplete state.
   void AwaitPipelineCompletion();
+  // Waits for one pipeline only, not for all others queued with it.
+  void AwaitPipeline(const Pipeline& pipeline);
 
   VulkanShader* LoadShader(xenos::ShaderType shader_type,
                            const uint32_t* host_address, uint32_t dword_count);

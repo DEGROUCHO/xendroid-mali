@@ -34,6 +34,7 @@ DECLARE_bool(gpu_allow_invalid_fetch_constants);
 DECLARE_bool(shared_memory_zero_copy);
 
 DECLARE_bool(memexport_await_fences);
+DECLARE_bool(memexport_bound_ranges);
 DECLARE_uint32(gpu_rptr_writeback_interval_dwords);
 DECLARE_bool(log_cp_frame_breakdown);
 

@@ -10,6 +10,8 @@
 #ifndef XENIA_VFS_DEVICES_XCONTENT_DEVICES_SVOD_CONTAINER_DEVICE_H_
 #define XENIA_VFS_DEVICES_XCONTENT_DEVICES_SVOD_CONTAINER_DEVICE_H_
 
+#include <set>
+#include <utility>
 #include <map>
 
 #include "xenia/vfs/devices/stfs_xbox.h"
@@ -68,6 +70,9 @@ class SvodContainerDevice : public XContentContainerDevice {
   size_t svod_base_offset_;
   SvodLayoutType svod_layout_;
   MultiFileHandles files_;
+  // The entries being read, each reached through the ones before it: the
+  // directory's block and the ordinal in it.
+  std::set<std::pair<uint32_t, uint32_t>> open_entries_;
 };
 
 }  // namespace vfs

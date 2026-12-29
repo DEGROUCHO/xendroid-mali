@@ -1,6 +1,9 @@
 <p align="center">
-  <img src="docs/media/banner.png" alt="XenDroid Ultimate Mali — Xbox 360 emulation on Android, tuned for Arm Mali GPUs">
+  <img src="docs/media/banner.png" alt="XenDroid Ultimate Mali: the best way to play Xbox 360 on a Mali phone, tuned on the POCO X7 Pro">
 </p>
+
+<h3 align="center">The best way to play Xbox 360 games on a Mali phone.</h3>
+<p align="center">Born on a POCO X7 Pro and tuned on it every day: <b>47 games</b> in the compatibility list, <b>31 playable</b>, up to <b>60 fps</b>.</p>
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DEGROUCHO/xendroid-mali?style=for-the-badge&label=download&color=2edc5a&labelColor=0d1117" alt="Download"></a>
@@ -16,7 +19,7 @@
   <img src="https://img.shields.io/badge/GPU-Arm%20Mali-0091bd?style=flat-square&logo=arm&logoColor=white" alt="Arm Mali">
   <img src="https://img.shields.io/badge/SoC-MediaTek%20Dimensity-ec9430?style=flat-square" alt="MediaTek Dimensity">
   <img src="https://img.shields.io/badge/runs%20on-POCO%20X7%20Pro%20%7C%20X8%20Pro%20%7C%20Xiaomi%2015T-ff6900?style=flat-square" alt="Runs on POCO X7 Pro, POCO X8 Pro and Xiaomi 15T">
-  <img src="https://img.shields.io/badge/UI-English%20%7C%20Italiano-555?style=flat-square" alt="English / Italiano">
+  <img src="https://img.shields.io/badge/UI-English%20%7C%20Italiano%20%7C%20%E4%B8%AD%E6%96%87-555?style=flat-square" alt="English / Italiano / 中文">
 </p>
 
 <h3 align="center">Xbox 360 games, playable on Mali phones.</h3>
@@ -44,8 +47,24 @@
   &nbsp;·&nbsp; <a href="#-support-the-project">💚 Support</a>
 </p>
 
-> [!NOTE]
-> **New in 1.0.4:** **Halo: Reach is back to a locked 30 fps**, games with a **title update** start again, **Modern Warfare 2** textures and save states are fixed, plus many stability fixes. Update in place: games, settings and save states are kept.
+## 🎆 1.0.5, the New Year Edition
+
+<p align="center">
+  <a href="../../releases/latest"><img src="docs/media/new-year-1.0.5.png" alt="XenDroid Ultimate Mali 1.0.5, New Year Edition"></a>
+</p>
+
+The biggest update since the first public release.
+
+- **Assassin's Creed Rogue runs 30–40% faster**: 22 → 31 fps in its heaviest scenes, 30 → 40 in the light ones.
+- **Black Ops 2 no longer freezes** for about 4 seconds at launch and in the middle of a mission.
+- **Controllers:** fixes for sticks that stayed stuck in one direction and L2/R2 that did nothing on some handhelds.
+- **More phones:** corrections for older Mali drivers and safer defaults for the newest ones.
+- **The interface now speaks Chinese** (中文), next to English and Italian.
+- **New look:** a new logo and a new opening, with the ring of light coming on quadrant by quadrant.
+
+Update in place: games, settings and save states are kept. [Full notes and download](../../releases/latest)
+
+> 💖 **Everything here is free, made in spare hours on one phone.** If it gave you a game back this year, [a small donation](https://ko-fi.com/degroucho) pays for test devices, so the next fix can cover your phone too.
 
 <br>
 
@@ -75,11 +94,11 @@
 
 | Game | Early Mali builds | **This release** | What changed |
 |:--|:--:|:--:|:--|
-| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | The first game of this fork: stripes and rainbow textures fixed; its tuning became the default for every game |
-| Call of Duty: Black Ops | 5–10 fps | **44–60 fps** | Global guest lock removed; memory coherency rebuilt; faster CPU recompiler (1.0.0) |
+| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | The first game of this fork: stripes and rainbow textures fixed; its tuning became the default for every game · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
+| Call of Duty: Black Ops | 5–10 fps | **44–60 fps** | Global guest lock removed; memory coherency rebuilt; faster CPU recompiler (1.0.0) · also playable on a **Dimensity 8100** [#16](../../issues/16) |
 | Grand Theft Auto IV | 24 fps | **33–42 fps** | Fewer 4x transfers; black flashing fixed; split-screen tiling drawn once (−33% draws, 1.0.0) |
 | Halo: Reach | ~20 fps, rainbow artifacts | **30 fps** steady | MSAA 2×2 layout (+30%); rainbow fixed; GPU export copies cut from 24–34 MB to 0.3 MB per frame |
-| Dante's Inferno | blocks + dither artifacts | **60 fps** locked · **~110 fps** with the limit off | Mali erratum workaround; dither fixed |
+| Dante's Inferno | blocks + dither artifacts | **60 fps** locked · **~110 fps** with the limit off | Mali erratum workaround; dither fixed · also 40–50 on an **Infinix GT 30 Pro** (Dimensity 8350) [#39](../../issues/39) and 50–55 on a **Dimensity 8100** [#27](../../issues/27) |
 | Need for Speed: Most Wanted | crashed ~40% of boots | **44–51 fps** | Lock-free atomics fixed |
 
 </div>
@@ -105,21 +124,47 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 
 <br>
 
+### What 1.0.5 adds
+
+<p align="center">
+  <img src="docs/media/speed-1.0.5.png" width="820" alt="Frames per second, 1.0.4 and 1.0.5: Rogue 30 to 40, 25 to 35 and 22 to 31; Modern Warfare 2 33 to 35; Black Ops 2 60 in both">
+</p>
+<p align="center"><sub>Alternating runs of the two versions on the same phone. GTA IV is about even between the two.</sub></p>
+
+### Stability
+
+<p align="center">
+  <img src="docs/media/stability-1.0.5.png" width="820" alt="77 of 77 test runs without a crash; Black Ops 2 freeze from 4 seconds to 0.05; failed starts of Need for Speed: Most Wanted from 40 percent to zero">
+</p>
+
+> 💖 **These numbers come from one phone and a lot of evenings.** [Buy the project a coffee](https://ko-fi.com/degroucho): the next chart can include your phone.
+
+<br>
+
 ## 🎮 Game compatibility
+
+<p align="center">
+  <img src="docs/media/compatibility.png" width="900" alt="47 games: 31 playable, 12 that run, 4 with graphics problems. The full list is in the table below.">
+</p>
+<p align="center"><b>47 games in the list, 31 of them playable.</b> Every row comes from our own runs or from a player who wrote to us. Thank you all!</p>
 
 | Game | Status | FPS (POCO X7 Pro unless noted) | Notes |
 |:--|:--:|:--:|:--|
 | Dante's Inferno | ✅ Great | 60 locked · ~110 free | Savestates |
 | Call of Duty: Black Ops | ✅ Playable | 44–60 | Savestates · occasional square artifacts |
+| Call of Duty: Black Ops II | ✅ Playable | 60 in battle | At the game's own limit · savestates · the 4-second freeze is gone in 1.0.5 · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
+| Assassin's Creed Rogue | ✅ Playable | 31–40 | 30–40% faster in 1.0.5 |
+| Grand Theft Auto V | ✅ Playable | 30–40 | Clean picture on a **POCO X8 Pro** · player report [#43](../../issues/43) · 25–30 on a **Google Pixel 9** [#29](../../issues/29) |
+| Call of Duty: Modern Warfare 3 | ✅ Playable | 30+ | Finished on a **Dimensity 8100** · player report [#35](../../issues/35) |
 | Need for Speed: Most Wanted | ✅ Playable | 44–51 | Also runs well in races on a **POCO X8 Pro** (player report) |
 | Call of Duty: Modern Warfare 2 | ✅ Playable | 44–57 | Measured on an October build |
 | Grand Theft Auto IV | ✅ Playable | 33–42 | Savestates · no black flashing · also runs smoothly on a Dimensity 8400+ (player report) |
 | Halo: Reach | ✅ Great | 30 locked | Steady at its own cap, even hot · savestates |
 | Forza Horizon | 🟡 Runs | ~24 | Player reports on POCO X7 Pro and POCO X8 Pro: stable |
 | Forza Horizon 2 | 🟡 Runs | ~24 | Player reports on POCO X7 Pro and POCO X8 Pro: stable |
-| Metal Gear Rising: Revengeance | ✅ Playable | 30–45 | Smooth combat and boss fights, 30 fps at default settings (player reports) · [📸 screenshots](#player-screenshots) · player report [#2](../../issues/2) |
+| Metal Gear Rising: Revengeance | ✅ Playable | 30–45 | Smooth combat and boss fights, 30 fps at default settings (player reports) · [📸 screenshots](#player-screenshots) · player report [#2](../../issues/2) · finished on a **Dimensity 8100** at 30+ [#35](../../issues/35) |
 | Midnight Club: Los Angeles | 🟡 Runs | ~21 | Steady while driving, no graphical glitches; slower after long sessions · player report [#1](../../issues/1) |
-| WWE 2K14 | ✅ Playable | 39–43 in the ring | Entrances 24–30 · savestates · [📸 screenshots](#player-screenshots) · fixed after player report [#3](../../issues/3) |
+| WWE 2K14 | ✅ Playable | 39–43 in the ring | Entrances 24–30 · savestates · [📸 screenshots](#player-screenshots) · fixed after player report [#3](../../issues/3) · ~20 on a small Dimensity 6080 [#7](../../issues/7) |
 | Armored Core: For Answer | ✅ Playable | 30 | Steady on battery at default settings; only a little warm after 20–25 minutes · player report [#11](../../issues/11) |
 | GRID 2 | 🟡 Runs | 20–30 | 29–30 on clean laps, 19–23 during crashes · player report [#8](../../issues/8) |
 | UFC Undisputed 3 | ✅ Playable | 40–50 | No rendering or audio issues; lock 30 for long sessions without a cooler (player review) |
@@ -127,19 +172,35 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 | Mirror's Edge | ✅ Playable | 35–45 outdoors · ~56 indoors | With the community patches on; some shadow flicker and late streaming in two cutscenes (player review) |
 | Fight Night Champion | ✅ Playable | 30 locked | Clean rendering; audio sometimes slows down and crackles (player review) |
 | Fallout 3 | ✅ Playable | 30 | Menus, character creation and early game fine; faces render black in the opening birth scene, fix in progress |
+| Dark Souls | ✅ Playable | 30 locked | At its own cap on a **Dimensity 8100**; drops in the heaviest areas · player report [#27](../../issues/27) |
+| Portal 2 | ✅ Playable | 30 | Solid 30 on a **Retroid Pocket 4 Pro**; some areas are too dark · player report [#42](../../issues/42) |
+| Call of Duty: Advanced Warfare | ✅ Playable | 30+ | On a **Dimensity 8100** · player report [#35](../../issues/35) |
+| Resident Evil 5 | ✅ Playable | — | On a **Dimensity 8100** · player report [#16](../../issues/16) |
+| Dead Space | ✅ Playable | — | Gameplay is fine on a **Dimensity 8100**; the audio crackles · player report [#34](../../issues/34) |
+| Tekken Tag Tournament 2 | ✅ Playable | — | On a **ROG Phone 6D Ultimate** (Dimensity 9000+) · player report [#45](../../issues/45) |
+| Dead or Alive 5 | ✅ Playable | — | On a **ROG Phone 6D Ultimate**, without the DLC pack · player report [#45](../../issues/45) |
 | Lost Planet 2 | ✅ Playable | — | Offline mode works; some textures load in visibly (player report) |
 | DiRT 2 | ✅ Playable | — | Runs perfectly on a **Dimensity 9400+**; race loading takes a while (player report) |
 | Resident Evil: Revelations | ✅ Playable | — | Running well so far (early player report) |
 | Import Tuner Challenge | ✅ Playable | — | Turn on its community patch: without it the screen goes black after the first race (player report, POCO X8 Pro) |
-| FIFA 16 | ✅ Playable | 47–60 | **Fixed in q664:** players froze and slid forward when touching the ball, and half of the pitch was black. Both gone; clean audio (reported in a player review) |
+| FIFA 16 | ✅ Playable | 47–60 | **Fixed in q664:** players froze and slid forward when touching the ball, and half of the pitch was black. Both gone; clean audio (reported in a player review) · also 49–57 on a Snapdragon 8 Gen 3 [#37](../../issues/37) |
 | Dead or Alive Xtreme 2 | ✅ Playable | 30 | **Fixed in q664:** it hung on the main menu and in cutscenes. Now reaches Zack Island and its shops (reported in a player review) |
 | Spider-Man: Web of Shadows | 🟡 Runs | 19–27 | Some faces and Central Park walls don't render (player review) |
+| Assassin's Creed II | 🟡 Runs | 25–30 | On a **Google Pixel 9**, build q655 · player report [#29](../../issues/29) |
+| Halo 3 | 🟡 Runs | — | On an **Anbernic RG 477M**; 1.0.5 makes the triggers of this kind of handheld work · player report [#40](../../issues/40) |
+| Call of Duty: Black Ops III | 🟡 Runs | — | In game on a **Dimensity 7300** with some stutter and small glitches · player report [#16](../../issues/16) |
+| Resident Evil 6 | 🟡 Runs | 10–20 | On a **Dimensity 8100**, build q664 · player report [#27](../../issues/27) |
+| The King of Fighters XIII | 🟡 Runs | — | Plays with slowdowns on a **ROG Phone 6D Ultimate** · player report [#45](../../issues/45) |
+| Pro Evolution Soccer 2017 | 🟡 Runs | — | On a **Tecno Camon 30 Pro** (Dimensity 8200, player report) |
+| International Cricket 2010 | 🟡 Runs | — | On a **Tecno Camon 30 Pro** (Dimensity 8200, player report) |
 | Forza Motorsport 3 | 🟠 Issues | 40–45 | Broken shadows, flickering lighting, late textures, audio crackle (player review) |
 | Forza Motorsport 4 | 🟠 Issues | 40–45 | Same as Forza Motorsport 3 (player review) |
+| Assassin's Creed | 🟠 Issues | — | The whole scene draws since 1.0.1; some lights shine through walls · player report [#17](../../issues/17) |
+| Battlefield 2: Modern Combat | 🟠 Issues | — | Black textures and smoke on a small Helio G99 · player report [#10](../../issues/10) |
 
-<p><b>Also reported running:</b> Pro Evolution Soccer 2017 and International Cricket 2010 (Tecno Camon 30 Pro, Dimensity 8200). The "player review" rows come from a detailed test of eight games on a POCO X7 Pro by <b>tsukyo25</b> on Reddit: two of the games that review found broken, FIFA 16 and Dead or Alive Xtreme 2, are fixed in q664. Thank you!</p>
+<p><b>Also seen in game,</b> but far too slow on the small Unisoc T606 they were tried on: FIFA 18, Army of Two: The 40th Day and Tomb Raider (<a href="../../issues/25">#25</a>). The "player review" rows come from a detailed test of eight games on a POCO X7 Pro by <b>tsukyo25</b> on Reddit: two of the games that review found broken, FIFA 16 and Dead or Alive Xtreme 2, are fixed in q664. Thank you!</p>
 
-<p>✅ playable · 🟡 boots and plays below 30 fps · 🟠 plays with major bugs · ❌ does not reach gameplay · — not measured · player reports come from people running this build on their own phones. Tried another game? <a href="../../issues/new?template=device-report.yml">Tell us how it runs</a>.</p>
+<p>✅ playable · 🟡 plays below 30 fps, or not measured yet · 🟠 plays with major bugs · ❌ does not reach gameplay · — not measured · player reports come from people running this build on their own phones. Tried another game? <a href="../../issues/new?template=device-report.yml">Tell us how it runs</a>.</p>
 
 <p align="center"><b>Your game runs?</b> ⭐ <a href="../../stargazers">Star the repo</a> · 💖 <a href="https://ko-fi.com/degroucho">Donate</a> · 📝 <a href="../../issues/new?template=device-report.yml">Report it</a></p>
 
@@ -227,7 +288,7 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
     </td>
     <td valign="top">
       <h3>🎮 Play comfortably</h3>
-      Xbox controller support with <b>up to 4 players</b> (one controller each, own rumble), a one-tap FPS limit (Auto / 30 / Free) and a clear statistics box: FPS, frame time, CPU, GPU, RAM, battery temperature and what is limiting the FPS. The interface is in <b>English and Italian</b>, switchable in Settings → Language.
+      Xbox controller support with <b>up to 4 players</b> (one controller each, own rumble), a one-tap FPS limit (Auto / 30 / Free) and a clear statistics box: FPS, frame time, CPU, GPU, RAM, battery temperature and what is limiting the FPS. The interface is in <b>English, Italian and Chinese</b>, switchable in Settings → Language.
     </td>
   </tr>
 </table>
@@ -249,7 +310,7 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 |:--|:--|
 | ✅ **Tested** | POCO X7 Pro: MediaTek Dimensity 8400, Mali-G720 MC7, driver r49p1, Android 16 |
 | 🟡 **Should work** | Other recent Mali GPUs (G615, G710, G715, G925) on Dimensity and Exynos, and Adreno 7xx |
-| ✅ **Reported working** | **POCO X8 Pro** (player reports): Need for Speed: Most Wanted runs well in races; Forza Horizon and Forza Horizon 2 at about 24 fps |
+| ✅ **Reported working** | **POCO X8 Pro** (GTA V at 30–40 fps, Need for Speed: Most Wanted, both Forza Horizon) · **Redmi K50i** and other Dimensity 8100 phones (Black Ops II, Modern Warfare 2 and 3, Dark Souls) · **Infinix GT 30 Pro** (Dante's Inferno at 40–50) · **ASUS ROG Phone 6D Ultimate** (fighting games) · **Google Pixel 9** (GTA V at 25–30, on build q655) · **Retroid Pocket 4 Pro** (Portal 2 at 30) · **Tecno Camon 30 Pro** |
 | ✅ **Same hardware** | **Xiaomi 15T**: the same Dimensity 8400-Ultra and Mali-G720 MC7 as the POCO X7 Pro, so it runs the same build |
 | 📝 **Help wanted** | Anything else. [Report your device](../../issues/new/choose): reports from other phones are the most useful contribution right now |
 
@@ -313,7 +374,7 @@ Verified in Black Ops, Dante's Inferno, Halo: Reach and GTA IV.
 - [x] Correct rendering on Mali-G720 (rainbow, blocks, dither, black frames)
 - [x] Black Ops, Dante's Inferno, GTA IV, Halo: Reach and NFS Most Wanted playable
 - [x] Savestates
-- [x] Bilingual interface (English / Italian)
+- [x] Interface in English, Italian and Chinese
 - [x] Halo: Reach steady at its 30 fps cap
 - [x] Game patches: built-in community catalog and manual import
 - [x] DLC and title updates: install from the games folder or the Content tab
@@ -375,7 +436,7 @@ Yes: <b>Settings → Vulkan → Custom Vulkan driver</b> installs a driver <code
 <details>
 <summary><b>Why is a game stuck at 30 fps?</b></summary>
 <br>
-Many Xbox 360 games are locked to 30 fps on the console itself, and the emulator keeps that lock so they run at the right speed. On top of that, <b>Heat: steady 30 FPS when 60 can't be held</b> (Settings → GPU) is on by default. When a 60 fps game can't hold 60, it plays at a steady 30 instead of jumping between 35 and 50, which keeps the phone much cooler. Turn it off if you prefer the higher, uneven frame rate, and check that <b>Frame rate limit</b> is 60.
+Many Xbox 360 games are locked to 30 fps on the console itself, and the emulator keeps that lock so they run at the right speed. The frame rate is otherwise free by default. If you prefer a cooler phone, set a 30 fps limit from the in-game menu (<b>≡ → Performance</b>).
 </details>
 
 <details>
@@ -461,8 +522,9 @@ The lab scripts were written for one phone and one build machine. Read them as r
 | 17 Nov 2026 | **1.0.2** | **Assassin's Creed Rogue** crash and spiky models fixed; exact half-float textures; safer on older Mali drivers with known errata |
 | 17 Nov 2026 | **1.0.3** | Compatibility rendering turns on by itself on Mali r44 drivers (**black screen on Mali-G615** fixed); on-screen controls opacity down to 5% |
 | 19 Nov 2026 | **1.0.4** | **Halo: Reach back to a locked 30 fps**; games with a **title update** start again; **Modern Warfare 2** textures and save states; Rogue crash fixed; Fable II and Kingdoms of Amalur rendering fixes; recompiler, kernel, timer and audio stability |
+| 29 Dec 2026 | **1.0.5** | **New Year Edition.** **Assassin's Creed Rogue 30–40% faster**; **Black Ops 2** freeze removed; stuck sticks and L2/R2 on handhelds; games that restart themselves with another executable; corrections for older Mali drivers; C++ exceptions, threading, kernel and file-system fixes; Chinese interface; the in-app update check works again |
 
-Over 750 test builds, each measured on the phone before a change was kept.
+Almost 800 test builds, each measured on the phone before a change was kept.
 
 </details>
 

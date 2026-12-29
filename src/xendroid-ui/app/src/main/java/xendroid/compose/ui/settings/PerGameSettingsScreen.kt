@@ -121,7 +121,7 @@ private fun PerGameIndex(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        FilterChip(
+                        ChoiceChip(
                             selected = appliedPreset == "auto",
                             onClick = {
                                 vm.applyPreset(autoPreset(hostIsAdreno()))
@@ -131,7 +131,7 @@ private fun PerGameIndex(
                             label = { Text(l10n("Automatic", "Automatico")) },
                         )
                         PerGamePresets.all.forEach { p ->
-                            FilterChip(
+                            ChoiceChip(
                                 selected = appliedPreset == p.id,
                                 onClick = {
                                     vm.applyPreset(p)

@@ -36,12 +36,12 @@ XFile::XFile(KernelState* kernel_state, vfs::File* file, bool synchronous)
     : XObject(kernel_state, kObjectType),
       file_(file),
       is_synchronous_(synchronous) {
-  async_event_ = threading::Event::CreateAutoResetEvent(false);
+  async_event_ = threading::Event::CreateManualResetEvent(false);
   assert_not_null(async_event_);
 }
 
 XFile::XFile() : XObject(kObjectType), completion_port_lock_() {
-  async_event_ = threading::Event::CreateAutoResetEvent(false);
+  async_event_ = threading::Event::CreateManualResetEvent(false);
   assert_not_null(async_event_);
 }
 
@@ -205,10 +205,7 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address,
                   buffer_guest_address, buffer_length, true, true);
             }
 
-            if (byte_offset) {
-              position_.store(byte_offset);
-            }
-            position_.fetch_add(bytes_read);
+            position_.store(byte_offset + bytes_read);
           }
         }
       }
@@ -288,13 +285,10 @@ X_STATUS XFile::ReadScatterInternal(uint32_t segments_guest_address,
     }
 
     uint32_t bytes_read = 0;
-    result =
-        ReadInternal(read_buffer, read_length,
-                     byte_offset ? ((byte_offset != -1 && byte_offset != -2)
-                                        ? byte_offset + read_total
-                                        : byte_offset)
-                                 : -1,
-                     &bytes_read, apc_context, false);
+    result = ReadInternal(
+        read_buffer, read_length,
+        byte_offset != uint64_t(-1) ? byte_offset + read_total : byte_offset,
+        &bytes_read, apc_context, false);
 
     if (result != X_STATUS_SUCCESS) {
       break;
@@ -339,6 +333,10 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
   if (byte_offset == uint64_t(-1)) {
     // Write from current position.
     byte_offset = position_.load();
+  } else if (byte_offset == kEndOfFile) {
+    // The entry's size is only refreshed on request.
+    entry()->update();
+    byte_offset = entry()->size();
   }
 
   size_t bytes_written = 0;
@@ -346,8 +344,9 @@ X_STATUS XFile::WriteInternal(uint32_t buffer_guest_address,
       std::span<uint8_t>(memory()->TranslateVirtual(buffer_guest_address),
                          buffer_length),
       size_t(byte_offset), &bytes_written);
-  if (XSUCCEEDED(result)) {
-    position_.fetch_add(bytes_written);
+  // A zero-length write leaves the position alone.
+  if (XSUCCEEDED(result) && buffer_length) {
+    position_.store(byte_offset + bytes_written);
   }
 
   XIOCompletion::IONotification notify;
@@ -373,16 +372,27 @@ X_STATUS XFile::SetLength(size_t length) {
   });
   return result;
 }
-X_STATUS XFile::Rename(const std::filesystem::path file_path) {
-  entry()->Rename(file_path);
-  return X_STATUS_SUCCESS;
+X_STATUS XFile::Rename(const std::filesystem::path file_path,
+                       bool replace_existing) {
+  X_STATUS result = X_STATUS_SUCCESS;
+  kernel_state()->guest_scheduler()->RunBlockingHostCall(
+      [&]() { result = entry()->Rename(file_path, replace_existing); });
+  return result;
 }
 
-void XFile::RegisterIOCompletionPort(uint32_t key,
+bool XFile::RegisterIOCompletionPort(uint32_t key,
                                      object_ref<XIOCompletion> port) {
   std::lock_guard<std::mutex> lock(completion_port_lock_);
-
+  if (!completion_ports_.empty()) {
+    return false;
+  }
   completion_ports_.push_back({key, port});
+  return true;
+}
+
+bool XFile::HasCompletionPort() {
+  std::lock_guard<std::mutex> lock(completion_port_lock_);
+  return !completion_ports_.empty();
 }
 
 void XFile::RemoveIOCompletionPort(uint32_t key) {
@@ -531,6 +541,10 @@ object_ref<XFile> XFile::Restore(KernelState* kernel_state,
 
 void XFile::NotifyIOCompletionPorts(
     XIOCompletion::IONotification& notification) {
+  // A request without an APC context posts no packet.
+  if (!notification.apc_context) {
+    return;
+  }
   std::lock_guard<std::mutex> lock(completion_port_lock_);
 
   for (auto port : completion_ports_) {

@@ -96,7 +96,7 @@ GuestSpirvShaderCache::CreateWorkerTranslator() const {
 
 uint32_t GuestSpirvShaderCache::GetUserClipPlaneMask() const {
   const auto clip = register_file_.Get<reg::PA_CL_CLIP_CNTL>();
-  uint32_t mask = clip.clip_disable ? 0 : clip.ucp_ena;
+  uint32_t mask = draw_util::GetUserClipPlanes(register_file_);
   if (!mask || clip.ucp_cull_only_ena || !cvars::vulkan_software_clip_planes ||
       translator_->features().clip_distance) return mask;
   const auto* coefficients = &register_file_[XE_GPU_REG_PA_CL_UCP_0_X];
@@ -369,6 +369,16 @@ uint64_t GuestSpirvShaderCache::GetPixelShaderModification(
             modification.pixel.param_gen_interpolator =
                 SpirvShaderTranslator::Modification::
                     kEarlyTestsWithKillMarker;
+          } else if (translator_->features().mali_discard_keeps_stencil &&
+                     !shader.writes_depth() &&
+                     !modification.pixel.param_gen_enable &&
+                     modification.pixel.dynamic_addressable_register_count <
+                         126 &&
+                     !(normalized_depth_control.z_enable &&
+                       normalized_depth_control.z_write_enable) &&
+                     DrawWritesDepthStencil(regs, normalized_depth_control)) {
+            modification.pixel.param_gen_interpolator =
+                SpirvShaderTranslator::Modification::kDepthPassthroughMarker;
           }
         }
       }

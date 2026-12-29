@@ -18,6 +18,8 @@ import xendroid.compose.ui.library.ACTION_LAUNCH_GAME
 import xendroid.compose.ui.library.EXTRA_GAME_URI
 import xendroid.compose.core.SessionLogs
 import xendroid.compose.ui.AppNavHost
+import xendroid.compose.ui.about.DonateDialog
+import xendroid.compose.ui.theme.Opening
 import xendroid.compose.ui.theme.xendroidTheme
 import xendroid.compose.settings.ConfigStore
 import xendroid.compose.settings.seedTouchOverlayDefault
@@ -39,6 +41,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private var updateResult by mutableStateOf<UpdateResult?>(null)
+    private var showDonate by mutableStateOf(false)
+    /** The opening is still on screen: dialogs wait for it. */
+    private var opening by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         UiLanguage.init(this)
@@ -56,6 +61,10 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+
+        // Each time the app is opened; not after a rotation or a language change.
+        showDonate = frontendGame == null && savedInstanceState == null
+        opening = showDonate
 
         if (!sessionRotated.getAndSet(true)) {
             val appContext = applicationContext
@@ -86,14 +95,15 @@ class MainActivity : ComponentActivity() {
                     // could not replace this install anyway.
                     if (BuildConfig.DEBUG) return@LaunchedEffect
                     if (!shouldCheckForUpdates(applicationContext)) {
-                        Log.d("Updater", "Skipping update check (less than 5 minutes)")
+                        Log.d("Updater", "Skipping update check (done in the last day)")
                         return@LaunchedEffect
                     }
 
                     try {
                         val result = checkForUpdates()
 
-                        updateResult = result
+                        // "You have the latest version" answers the menu entry only.
+                        if (result is UpdateResult.Available) updateResult = result
 
                         // Export check result only if github replied with a valid response
                         saveLastCheck(applicationContext)
@@ -106,7 +116,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                when (val result = updateResult) {
+                // One dialog at a time: an update found meanwhile shows after this one.
+                if (opening) {
+                    Opening(onEnd = { opening = false })
+                } else if (showDonate) {
+                    DonateDialog(onDismiss = { showDonate = false })
+                } else when (val result = updateResult) {
                     is UpdateResult.Available -> {
                         UpdateDialog(
                             release = result.release,
@@ -121,7 +136,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    is UpdateResult.Cooldown, null -> {}
+                    null -> {}
                 }
             }
         }

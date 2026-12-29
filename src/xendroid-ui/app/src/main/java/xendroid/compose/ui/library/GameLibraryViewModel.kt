@@ -311,11 +311,13 @@ class GameLibraryViewModel(
             ?.isRequestPinShortcutSupported == true
 
     /** True once a host Activity resolves the launch action.
-     *  Until then, suppress launch-dependent affordances so we never pin a dead shortcut. */
-    val canLaunchGames: Boolean
-        get() = Intent(ACTION_LAUNCH_GAME)
+     *  Until then, suppress launch-dependent affordances so we never pin a dead shortcut.
+     *  Asked once: it is a call to the system, and every grid cell reads it while scrolling. */
+    val canLaunchGames: Boolean by lazy {
+        Intent(ACTION_LAUNCH_GAME)
             .setPackage(appContext.packageName)
             .resolveActivity(appContext.packageManager) != null
+    }
 
     /** Pin a launcher shortcut. Stable id = game.stableId (uri) to avoid name
      *  collisions (legacy used the display name -> collisions). */

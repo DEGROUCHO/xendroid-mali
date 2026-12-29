@@ -147,6 +147,14 @@
 #define XE_MSVC_ASSUME(...) static_cast<void>(0)
 
 #endif
+
+// For functions that access thread_local variables and may be used by code
+// running on a fiber. A fiber can resume on another host thread, but compilers
+// assume that a function stays on one: once inlined, the access reuses the
+// thread pointer read before the switch, and with dynamic TLS (where the
+// offset is computed again for the new thread) the address is a wild one.
+#define XE_FIBER_TLS_ACCESS XE_NOINLINE
+
 #if XE_COMPILER_HAS_MSVC_EXTENSIONS == 1
 #define XE_MSVC_OPTIMIZE_SMALL() __pragma(optimize("s", on))
 #define XE_MSVC_OPTIMIZE_REVERT() __pragma(optimize("", on))

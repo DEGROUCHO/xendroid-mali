@@ -318,7 +318,8 @@ int XexModule::ApplyPatch(XexModule* module) {
 
   int result_code = lzxdelta_apply_patch(
       &patch_header->info, headerpatch_size,
-      file_format_header->compression_info.normal.window_size, header_ptr);
+      file_format_header->compression_info.normal.window_size, header_ptr,
+      module->xex_header_mem_.size());
   if (result_code) {
     XELOGE("XEX header patch application failed, error code {}", result_code);
     return result_code;
@@ -343,28 +344,47 @@ int XexModule::ApplyPatch(XexModule* module) {
     }
   };
 
+  // The patched image starts as the original's source range at the target
+  // offset.
+  const uint32_t image_source_offset = patch_header->delta_image_source_offset;
+  const uint32_t image_source_size = patch_header->delta_image_source_size;
+  const uint32_t image_target_offset = patch_header->delta_image_target_offset;
+  if (uint64_t(image_source_offset) + image_source_size >
+          original_image_size ||
+      uint64_t(image_target_offset) + image_source_size > new_image_size) {
+    XELOGE("XEX patch source range doesn't fit the image");
+    return 11;
+  }
+
+  // The patch can move the image, with or without changing its size.
+  uint32_t new_base_address = original_base_address;
+  xe::be<uint32_t>* base_addr_opt = nullptr;
+  if (module->GetOptHeader(XEX_HEADER_IMAGE_BASE_ADDRESS, &base_addr_opt)) {
+    new_base_address = *base_addr_opt;
+  }
+  const bool base_moved = original_base_address != new_base_address;
+
   // Check if we need to alloc new memory for the patched xex
-  if (new_image_size > original_image_size) {
+  if (base_moved || new_image_size > original_image_size) {
+    uint32_t addr_new_mem = original_base_address + original_image_size;
     uint32_t size_delta = new_image_size - original_image_size;
-    uint32_t addr_new_mem = module->base_address_ + original_image_size;
-
-    // Before we allocate new range we must check if patch haven't modified
-    // base_address.
-    uint32_t new_base_address = module->base_address();
-    xe::be<uint32_t>* base_addr_opt = nullptr;
-    if (module->GetOptHeader(XEX_HEADER_IMAGE_BASE_ADDRESS, &base_addr_opt)) {
-      new_base_address = *base_addr_opt;
-    }
-
-    if (original_base_address != new_base_address) {
+    std::vector<uint8_t> original_image;
+    if (base_moved) {
       XELOGW(
           "Patch for module: {} changed base_address from {:08X} to {:08X}, "
-          "need to reallocate xex "
-          "data!",
-          module->name(), module->base_address_, new_base_address);
+          "need to reallocate xex data!",
+          module->name(), original_base_address, new_base_address);
       module->base_address_ = new_base_address;
       addr_new_mem = new_base_address;
-      size_delta = new_image_size;
+      size_delta = std::max(original_image_size, new_image_size);
+      // The new range can overlap the old image, which is set aside and freed
+      // first.
+      const uint8_t* original =
+          memory()->TranslateVirtual<const uint8_t*>(original_base_address);
+      original_image.assign(original, original + original_image_size);
+      memory()
+          ->LookupHeap(original_base_address)
+          ->Release(original_base_address);
     }
 
     bool alloc_result =
@@ -381,16 +401,13 @@ int XexModule::ApplyPatch(XexModule* module) {
       assert_always();
       return 6;
     }
-    // A moved image is released at its new base by the unload.
-    if (original_base_address == new_base_address) {
-      grown_address = addr_new_mem;
-    }
 
-    // For base_address change we need to copy data from previous allocation to
-    // new one
-    if (original_base_address != new_base_address) {
-      kernel_state_->memory()->Copy(new_base_address, original_base_address,
-                                    original_image_size);
+    if (base_moved) {
+      std::memcpy(memory()->TranslateVirtual(new_base_address),
+                  original_image.data(), original_image_size);
+    } else {
+      // A moved image is released at its new base by the unload.
+      grown_address = addr_new_mem;
     }
   }
 
@@ -452,23 +469,14 @@ int XexModule::ApplyPatch(XexModule* module) {
   const uint8_t* p = input_buffer;
   uint8_t* base_exe = memory()->TranslateVirtual(module->base_address_);
 
-  // If image_source_offset is set, copy [source_offset:source_size] to
-  // target_offset
-  if (patch_header->delta_image_source_offset) {
-    memcpy(base_exe + patch_header->delta_image_target_offset,
-           base_exe + patch_header->delta_image_source_offset,
-           patch_header->delta_image_source_size);
-  }
-
-  // TODO: should we use new_image_size here instead?
-  uint32_t image_target_size = patch_header->delta_image_target_offset +
-                               patch_header->delta_image_source_size;
-
-  // If new size is smaller than original, null out the difference
-  if (image_target_size < original_image_size) {
-    memset(base_exe + image_target_size, 0,
-           original_image_size - image_target_size);
-  }
+  // Same buffer at both ends, so the ranges can overlap. The rest of the image
+  // is zeros, which reused pages don't hold.
+  std::memmove(base_exe + image_target_offset, base_exe + image_source_offset,
+               image_source_size);
+  std::memset(base_exe, 0, image_target_offset);
+  const uint32_t image_target_end = image_target_offset + image_source_size;
+  std::memset(base_exe + image_target_end, 0,
+              std::max(original_image_size, new_image_size) - image_target_end);
 
   uint8_t digest[0x14];
   sha1::SHA1 s;
@@ -496,7 +504,8 @@ int XexModule::ApplyPatch(XexModule* module) {
     // Apply delta patch
     result_code = lzxdelta_apply_patch(
         (xex2_delta_patch*)p, block_data_size,
-        file_format_header->compression_info.normal.window_size, base_exe);
+        file_format_header->compression_info.normal.window_size, base_exe,
+        std::max(original_image_size, new_image_size));
     if (result_code) {
       break;
     }
@@ -546,6 +555,30 @@ int XexModule::ApplyPatch(XexModule* module) {
     free((void*)input_buffer);
   }
   return result_code;
+}
+
+// Also tells ReadImage whether its key was the right one. CLR native images
+// (.ni.dll) don't have the usual DOS stub after MZ. The PE header that e_lfanew
+// points at is checked instead.
+bool XexModule::is_valid_executable() const {
+  assert_not_zero(base_address_);
+  if (!base_address_) {
+    return false;
+  }
+  const uint8_t* image = memory()->TranslateVirtual(base_address_);
+  auto dos_header = reinterpret_cast<const XIMAGE_DOS_HEADER*>(image);
+  if (dos_header->e_magic != XIMAGE_DOS_SIGNATURE) {
+    return false;
+  }
+  const uint32_t nt_offset = uint32_t(dos_header->e_lfanew);
+  const uint32_t size = image_size();
+  if (size < sizeof(XIMAGE_NT_HEADERS32) ||
+      nt_offset > size - sizeof(XIMAGE_NT_HEADERS32)) {
+    return false;
+  }
+  auto nt_headers =
+      reinterpret_cast<const XIMAGE_NT_HEADERS32*>(image + nt_offset);
+  return nt_headers->Signature == XIMAGE_NT_SIGNATURE;
 }
 
 int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
@@ -741,10 +774,6 @@ int XexModule::ReadImageBasicCompressed(const void* xex_addr,
 
     switch (opt_file_format_info()->encryption_type) {
       case XEX_ENCRYPTION_NONE:
-        if (data_size > uncompressed_size - (d - buffer)) {
-          // Overflow.
-          return 1;
-        }
         memcpy(d, p, data_size);
         break;
       case XEX_ENCRYPTION_NORMAL: {

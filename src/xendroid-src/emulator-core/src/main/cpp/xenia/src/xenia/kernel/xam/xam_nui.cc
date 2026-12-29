@@ -477,6 +477,28 @@ void XamNuiPlayerEngagementUpdate_entry(qword_t unk1, unknown_t unk2,
 }
 DECLARE_XAM_EXPORT1(XamNuiPlayerEngagementUpdate, kNone, kStub);
 
+// The camera has no motor to report on.
+dword_result_t XamNuiCameraTiltSetCallback_entry(dword_t callback) {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamNuiCameraTiltSetCallback, kNone, kStub);
+
+dword_result_t XamReadBiometricData_entry(
+    qword_t xuid, lpdword_t value_ptr, lpvoid_t buffer,
+    lpdword_t buffer_size_ptr, pointer_t<XAM_OVERLAPPED> overlapped) {
+  if (!value_ptr || !buffer || !buffer_size_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  if (overlapped) {
+    kernel_state()->CompleteOverlappedImmediateEx(
+        overlapped.guest_address(), X_ERROR_FUNCTION_FAILED, X_E_INVALIDARG, 0);
+    return X_ERROR_IO_PENDING;
+  }
+  XThread::SetLastError(X_E_INVALIDARG);
+  return X_ERROR_FUNCTION_FAILED;
+}
+DECLARE_XAM_EXPORT1(XamReadBiometricData, kNone, kStub);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

@@ -10,9 +10,12 @@
 #include "xenia/gpu/vulkan/vulkan_render_target_cache.h"
 
 #include <dlfcn.h>
+#include <sys/resource.h>
 #include "xenia/gpu/vulkan/spirv_single_sample_patch.h"
 
 #include <algorithm>
+#include <string>
+#include <cmath>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -32,12 +35,14 @@ DECLARE_bool(rt_cache_transfer_known_constants);
 #include "third_party/glslang/SPIRV/GLSL.std.450.h"
 #include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/profiling.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/registers.h"
+#include "xenia/gpu/shader_storage.h"
 #include "xenia/gpu/spirv_builder.h"
 #include "xenia/gpu/spirv_compatibility.h"
 #include "xenia/gpu/spirv_shader_translator.h"
@@ -56,6 +61,13 @@ DECLARE_bool(rt_cache_ownership_claim_memo);
 DECLARE_bool(rt_cache_skip_unused_stencil_transfers);
 DECLARE_bool(rt_cache_color_draws_dirty_stencil);
 DECLARE_bool(vulkan_dynamic_rendering);
+
+DEFINE_bool(
+    vulkan_render_target_pipeline_storage, true,
+    "Keep the driver's binaries of the pipelines that move, store and resolve "
+    "render targets on the disk, for all games, instead of compiling them on "
+    "the GPU thread again in every session.",
+    "Vulkan");
 
 DEFINE_bool(
     vulkan_texture_from_render_target, true,
@@ -207,6 +219,30 @@ DEFINE_bool(
     "into the texture of the same format (bloom chains, HDR copies) instead "
     "of resolving to memory and loading the texture back.",
     "GPU");
+DEFINE_bool(
+    vulkan_color_surface_resolve_convert, false,
+    "With vulkan_color_surface_resolve_wide, also draw the converting resolves "
+    "straight into the texture: between the 8_8_8_8, 2_10_10_10 and "
+    "2_10_10_10_FLOAT render targets and the drawable texture formats, with an "
+    "exponent bias, and of 4x surfaces kept as 2x2 (one sample or the average "
+    "of the four), as downsampling and HDR chains do.",
+    "GPU");
+DEFINE_bool(
+    vulkan_surface_readback_history, false,
+    "Remember which resolve destinations drawn straight into a texture were "
+    "then read from guest memory as well, and write memory directly for the "
+    "next resolves to the same address (32, doubling up to 2048 each time the "
+    "retry is read back again).",
+    "GPU");
+DEFINE_bool(
+    vulkan_surface_resolve_rounded, false,
+    "Resolve rectangles are multiples of 8 pixels: also draw them straight "
+    "into a texture up to 7 pixels smaller than the rectangle.",
+    "GPU");
+DEFINE_int32(log_resolve_table, 0,
+             "Log the resolves by kind and path taken every this many "
+             "resolves. 0 = off.",
+             "GPU");
 DEFINE_bool(vulkan_resolve_prefix_overwrite_discard, false,
             "A resolve from the origin across the whole pitch also drops the "
             "older pending resolves inside the whole 32-row tile rows it "
@@ -1909,11 +1945,157 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
   return true;
 }
 
+static uint64_t PipelineStorageClockUs() {
+  return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count());
+}
+
+void VulkanRenderTargetCache::InitializePipelineStorage(
+    const std::filesystem::path& cache_root) {
+  if (!cvars::vulkan_render_target_pipeline_storage ||
+      storage_pipeline_cache_ != VK_NULL_HANDLE) {
+    // The same file for all titles.
+    return;
+  }
+  const std::filesystem::path root = GetShaderStorageLocalRoot(cache_root);
+  std::error_code ec;
+  std::filesystem::create_directories(root, ec);
+  pipeline_storage_path_ = root / "render_target.vk.bin";
+  std::vector<uint8_t> data;
+  if (FILE* file = xe::filesystem::OpenFile(pipeline_storage_path_, "rb")) {
+    xe::filesystem::Seek(file, 0, SEEK_END);
+    const int64_t size = xe::filesystem::Tell(file);
+    if (size > 0) {
+      data.resize(size_t(size));
+      xe::filesystem::Seek(file, 0, SEEK_SET);
+      data.resize(fread(data.data(), 1, data.size(), file));
+    }
+    fclose(file);
+  }
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+  VkPipelineCacheCreateInfo create_info = {
+      VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  create_info.initialDataSize = data.size();
+  create_info.pInitialData = data.empty() ? nullptr : data.data();
+  if (dfn.vkCreatePipelineCache(vulkan_device->device(), &create_info, nullptr,
+                                &storage_pipeline_cache_) != VK_SUCCESS) {
+    create_info.initialDataSize = 0;
+    create_info.pInitialData = nullptr;
+    if (dfn.vkCreatePipelineCache(vulkan_device->device(), &create_info,
+                                  nullptr,
+                                  &storage_pipeline_cache_) != VK_SUCCESS) {
+      storage_pipeline_cache_ = VK_NULL_HANDLE;
+    }
+  }
+  XELOGI("Render target pipelines: {} stored bytes loaded", data.size());
+}
+
+VkResult VulkanRenderTargetCache::CreateStoredPipeline(
+    const VkGraphicsPipelineCreateInfo& create_info, VkPipeline* pipeline_out) {
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  const uint64_t start_us = PipelineStorageClockUs();
+  const VkResult result = vulkan_device->functions().vkCreateGraphicsPipelines(
+      vulkan_device->device(), storage_pipeline_cache_, 1, &create_info,
+      nullptr, pipeline_out);
+  NoteStoredPipeline(start_us);
+  return result;
+}
+
+VkResult VulkanRenderTargetCache::CreateStoredPipeline(
+    const VkComputePipelineCreateInfo& create_info, VkPipeline* pipeline_out) {
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  const uint64_t start_us = PipelineStorageClockUs();
+  const VkResult result = vulkan_device->functions().vkCreateComputePipelines(
+      vulkan_device->device(), storage_pipeline_cache_, 1, &create_info,
+      nullptr, pipeline_out);
+  NoteStoredPipeline(start_us);
+  return result;
+}
+
+void VulkanRenderTargetCache::NoteStoredPipeline(uint64_t start_us) {
+  pipeline_storage_last_creation_us_ = PipelineStorageClockUs();
+  pipeline_storage_creation_us_ += pipeline_storage_last_creation_us_ - start_us;
+  ++pipeline_storage_creation_count_;
+  pipeline_storage_dirty_ = true;
+}
+
+void VulkanRenderTargetCache::MaybeSavePipelineStorage() {
+  static constexpr uint64_t kQuietUs = 10000000;
+  if (!pipeline_storage_dirty_ ||
+      PipelineStorageClockUs() - pipeline_storage_last_creation_us_ < kQuietUs) {
+    return;
+  }
+  pipeline_storage_dirty_ = false;
+  XELOGI("Render target pipelines: {} created in {} us so far",
+         pipeline_storage_creation_count_, pipeline_storage_creation_us_);
+  if (storage_pipeline_cache_ == VK_NULL_HANDLE) {
+    return;
+  }
+  if (pipeline_storage_save_thread_.joinable()) {
+    pipeline_storage_save_thread_.join();
+  }
+  // The pipeline cache is internally synchronized.
+  pipeline_storage_save_thread_ = std::thread([this]() {
+    setpriority(PRIO_PROCESS, 0, 10);
+    SavePipelineStorage();
+  });
+}
+
+void VulkanRenderTargetCache::SavePipelineStorage() {
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+  const VkDevice device = vulkan_device->device();
+  size_t size = 0;
+  if (dfn.vkGetPipelineCacheData(device, storage_pipeline_cache_, &size,
+                                 nullptr) != VK_SUCCESS ||
+      !size) {
+    return;
+  }
+  std::vector<uint8_t> data(size);
+  // VK_INCOMPLETE if one was added in between: a later save has it.
+  if (dfn.vkGetPipelineCacheData(device, storage_pipeline_cache_, &size,
+                                 data.data()) != VK_SUCCESS) {
+    return;
+  }
+  // A process killed while writing must not leave half a file.
+  std::filesystem::path temporary_path = pipeline_storage_path_;
+  temporary_path += ".tmp";
+  FILE* file = xe::filesystem::OpenFile(temporary_path, "wb");
+  if (!file) {
+    return;
+  }
+  const bool written = fwrite(data.data(), 1, size, file) == size;
+  const bool closed = fclose(file) == 0;
+  std::error_code ec;
+  if (written && closed) {
+    std::filesystem::rename(temporary_path, pipeline_storage_path_, ec);
+  } else {
+    std::filesystem::remove(temporary_path, ec);
+  }
+}
+
 void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   const ui::vulkan::VulkanDevice* const vulkan_device =
       command_processor_.GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
+  if (pipeline_storage_save_thread_.joinable()) {
+    pipeline_storage_save_thread_.join();
+  }
+  if (storage_pipeline_cache_ != VK_NULL_HANDLE) {
+    if (pipeline_storage_dirty_) {
+      SavePipelineStorage();
+      pipeline_storage_dirty_ = false;
+    }
+    dfn.vkDestroyPipelineCache(device, storage_pipeline_cache_, nullptr);
+    storage_pipeline_cache_ = VK_NULL_HANDLE;
+  }
   if (!snapshot_quarantine_.empty()) {
     const auto wait_idle = reinterpret_cast<PFN_vkDeviceWaitIdle>(
         vulkan_device->vulkan_instance()->functions().vkGetDeviceProcAddr(
@@ -1952,6 +2134,11 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
     ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyRenderPass, device,
                                            color_surface_render_pass_[i]);
     color_surface_pipeline_attempted_[i] = false;
+    for (uint32_t j = 0; j < kColorSurfaceConvertCount; ++j) {
+      ui::vulkan::util::DestroyAndNullHandle(
+          dfn.vkDestroyPipeline, device, color_surface_convert_pipeline_[i][j]);
+      color_surface_convert_pipeline_attempted_[i][j] = false;
+    }
   }
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
                                          color_surface_pipeline_layout_);
@@ -3480,7 +3667,7 @@ bool VulkanRenderTargetCache::TryDirectHostResolveCopy(
         xenos::ColorRenderTargetFormat(resolve_info.color_edram_info.format);
     if (resolve_color_format ==
         xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-      // TODO (xenios-jp): Add the missing gamma render target format.
+      // TODO: Add the missing gamma render target format.
       return debug_fail("gamma-source");
     }
     if (copy_shader_is_fast) {
@@ -3633,7 +3820,7 @@ bool VulkanRenderTargetCache::TryDirectHostResolveCopy(
     } else if (resolve_is_depth) {
       if (key.GetDepthFormat() != resolve_depth_format ||
           key.msaa_samples != resolve_info.depth_edram_info.msaa_samples) {
-        return debug_fail("depth-format-or-msaa");
+        return owner_fail("depth-format-or-msaa");
       }
       if (!depth_float24_convert_in_pixel_shader_ && depth_float24_round_) {
         source_flags |= kDirectHostResolveDepthFlagRoundDepth;
@@ -4689,26 +4876,43 @@ bool VulkanRenderTargetCache::EnsureDepthSurfacePipeline() {
   pipeline.layout = depth_surface_pipeline_layout_;
   pipeline.renderPass = depth_surface_render_pass_;
   pipeline.basePipelineIndex = -1;
-  const auto result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-      &pipeline, nullptr, &depth_surface_pipeline_);
+  const auto result = CreateStoredPipeline(pipeline, &depth_surface_pipeline_);
   dfn.vkDestroyShaderModule(device, fragment, nullptr);
   return result == VK_SUCCESS;
 }
 
 bool VulkanRenderTargetCache::EnsureColorSurfacePipeline(
-    VulkanTextureCache::ColorSurfaceKind kind) {
+    VulkanTextureCache::ColorSurfaceKind kind, ColorSurfaceConvert convert) {
   if (kind >= VulkanTextureCache::kColorSurfaceKindCount) return false;
-  if (color_surface_pipeline_[kind] != VK_NULL_HANDLE) return true;
-  if (color_surface_pipeline_attempted_[kind]) return false;
-  color_surface_pipeline_attempted_[kind] = true;
+  VkPipeline& result_pipeline =
+      convert == kColorSurfaceRaw
+          ? color_surface_pipeline_[kind]
+          : color_surface_convert_pipeline_[kind][convert];
+  bool& attempted =
+      convert == kColorSurfaceRaw
+          ? color_surface_pipeline_attempted_[kind]
+          : color_surface_convert_pipeline_attempted_[kind][convert];
+  if (result_pipeline != VK_NULL_HANDLE) return true;
+  if (attempted) return false;
+  attempted = true;
   // Float render targets are sampled through their ownership transfer (uint)
   // view: the exact half bits, converted to float for the float attachment.
+  // The sources of the converting resolves are 32bpp and never uint.
   const bool source_uint =
-      kind == VulkanTextureCache::kColorSurface16_16Float ||
-      kind == VulkanTextureCache::kColorSurface16_16_16_16Float;
-  const uint32_t tile_width_pixels =
+      convert == kColorSurfaceRaw &&
+      (kind == VulkanTextureCache::kColorSurface16_16Float ||
+       kind == VulkanTextureCache::kColorSurface16_16_16_16Float);
+  const uint32_t samples_log2 =
+      uint32_t(convert == kColorSurfaceConvert4xSample ||
+               convert == kColorSurfaceConvert4xAverage);
+  // A tile in the source image's texels and in the resolved pixels.
+  const uint32_t tile_width_texels =
       xenos::kEdramTileWidthSamples >>
-      uint32_t(VulkanTextureCache::IsColorSurface64bpp(kind));
+      uint32_t(convert == kColorSurfaceRaw &&
+               VulkanTextureCache::IsColorSurface64bpp(kind));
+  const uint32_t tile_width_pixels = tile_width_texels >> samples_log2;
+  const uint32_t tile_height_pixels =
+      xenos::kEdramTileHeightSamples >> samples_log2;
   const auto* vk = command_processor_.GetVulkanDevice();
   const auto& dfn = vk->functions();
   const VkDevice device = vk->device();
@@ -4740,7 +4944,7 @@ bool VulkanRenderTargetCache::EnsureColorSurfacePipeline(
   }
   if (color_surface_pipeline_layout_ == VK_NULL_HANDLE) {
     // The color render target's own transfer source descriptor.
-    VkPushConstantRange range = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 12 * 4};
+    VkPushConstantRange range = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16 * 4};
     VkPipelineLayoutCreateInfo layout = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layout.setLayoutCount = 1;
     layout.pSetLayouts = &descriptor_set_layout_sampled_image_;
@@ -4768,10 +4972,10 @@ bool VulkanRenderTargetCache::EnsureColorSurfacePipeline(
   b.addDecoration(image, spv::DecorationDescriptorSet, 0);
   b.addDecoration(image, spv::DecorationBinding, 0);
   const auto u4 = b.makeVectorType(u, 4);
-  std::vector<spv::Id> members(12, u);
+  std::vector<spv::Id> members(16, u);
   auto pc_type = b.makeStructType(members, "DepthSurfaceConstants");
   b.addDecoration(pc_type, spv::DecorationBlock);
-  for (uint32_t i = 0; i < 12; ++i)
+  for (uint32_t i = 0; i < 16; ++i)
     b.addMemberDecoration(pc_type, i, spv::DecorationOffset, i * 4);
   auto pc = b.createVariable(spv::NoPrecision, spv::StorageClassPushConstant,
                              pc_type, "constants");
@@ -4801,7 +5005,7 @@ bool VulkanRenderTargetCache::EnsureColorSurfacePipeline(
   auto y = add(b.createUnaryOp(spv::OpConvertFToU, u,
       b.createCompositeExtract(coord, f, 1)), constant(5));
   auto tx = div(x, b.makeUintConstant(tile_width_pixels));
-  auto ty = div(y, b.makeUintConstant(16));
+  auto ty = div(y, b.makeUintConstant(tile_height_pixels));
   // Disjoint ownership rectangles in resolve-tile coordinates. Padding is
   // never published: preflight proves exactly one owner for every tile.
   auto row_last = b.createBinOp(spv::OpISub, u,
@@ -4826,11 +5030,15 @@ bool VulkanRenderTargetCache::EnsureColorSurfacePipeline(
   }
   auto local_tile = b.createBinOp(spv::OpISub, u,
       add(constant(0), add(mul(ty, constant(1)), tx)), constant(2));
+  auto to_texels = [&](spv::Id pixels) {
+    return samples_log2 ? mul(pixels, b.makeUintConstant(1u << samples_log2))
+                        : pixels;
+  };
   auto sx = add(mul(mod(local_tile, constant(3)),
-                    b.makeUintConstant(tile_width_pixels)),
-                mod(x, b.makeUintConstant(tile_width_pixels)));
+                    b.makeUintConstant(tile_width_texels)),
+                to_texels(mod(x, b.makeUintConstant(tile_width_pixels))));
   auto sy = add(mul(div(local_tile, constant(3)), b.makeUintConstant(16)),
-                 mod(y, b.makeUintConstant(16)));
+                 to_texels(mod(y, b.makeUintConstant(tile_height_pixels))));
   spv::Builder::TextureParameters sample = {};
   sample.sampler = b.createLoad(image, spv::NoPrecision);
   sample.coords = b.createCompositeConstruct(u2, std::vector<spv::Id>{sx, sy});
@@ -4860,6 +5068,48 @@ bool VulkanRenderTargetCache::EnsureColorSurfacePipeline(
     texel = b.createCompositeConstruct(f4, std::vector<spv::Id>{
         b.createCompositeExtract(rg, f, 0), b.createCompositeExtract(rg, f, 1),
         b.createCompositeExtract(ba, f, 0), b.createCompositeExtract(ba, f, 1)});
+  } else if (convert != kColorSurfaceRaw) {
+    // Like the resolve shaders do from the packed EDRAM texels: each sample in
+    // the range of the source format, their sum scaled by the exponent bias
+    // (with the 1/4 of an average), alpha of 7e3 without the bias.
+    auto float_constant = [&](uint32_t index) {
+      return b.createUnaryOp(spv::OpBitcast, f, constant(index));
+    };
+    const auto zero = b.makeFloatConstant(0.0f), one = b.makeFloatConstant(1.0f);
+    const auto max_rgb = float_constant(15);
+    const auto low = b.makeCompositeConstant(
+        f4, std::vector<spv::Id>{zero, zero, zero, zero});
+    const auto high = b.createCompositeConstruct(
+        f4, std::vector<spv::Id>{max_rgb, max_rgb, max_rgb, one});
+    auto fetch = [&](spv::Id texel_x, spv::Id texel_y) {
+      sample.coords = b.createCompositeConstruct(
+          u2, std::vector<spv::Id>{texel_x, texel_y});
+      auto color = b.createTextureCall(spv::NoPrecision, f4, false, true, false,
+                                       false, false, sample,
+                                       spv::ImageOperandsMaskNone);
+      return b.createBuiltinCall(f4, glsl, GLSLstd450NClamp,
+                                 std::vector<spv::Id>{color, low, high});
+    };
+    if (convert == kColorSurfaceConvert4xAverage) {
+      const auto one_texel = b.makeUintConstant(1);
+      const auto sx1 = add(sx, one_texel), sy1 = add(sy, one_texel);
+      texel = b.createBinOp(
+          spv::OpFAdd, f4,
+          b.createBinOp(spv::OpFAdd, f4, fetch(sx, sy), fetch(sx, sy1)),
+          b.createBinOp(spv::OpFAdd, f4, fetch(sx1, sy), fetch(sx1, sy1)));
+    } else if (convert == kColorSurfaceConvert4xSample) {
+      // Sample index: bit 0 is the row, bit 1 the column.
+      texel = fetch(add(sx, div(constant(14), b.makeUintConstant(2))),
+                    add(sy, mod(constant(14), b.makeUintConstant(2))));
+    } else {
+      texel = fetch(sx, sy);
+    }
+    const auto rgb_scale = float_constant(12);
+    texel = b.createBinOp(
+        spv::OpFMul, f4, texel,
+        b.createCompositeConstruct(
+            f4, std::vector<spv::Id>{rgb_scale, rgb_scale, rgb_scale,
+                                     float_constant(13)}));
   } else {
     texel = b.createTextureCall(spv::NoPrecision, f4, false, true, false,
                                 false, false, sample,
@@ -4940,8 +5190,7 @@ bool VulkanRenderTargetCache::EnsureColorSurfacePipeline(
   pipeline.layout = color_surface_pipeline_layout_;
   pipeline.renderPass = color_surface_render_pass_[kind];
   pipeline.basePipelineIndex = -1;
-  const auto result = dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-      &pipeline, nullptr, &color_surface_pipeline_[kind]);
+  const auto result = CreateStoredPipeline(pipeline, &result_pipeline);
   dfn.vkDestroyShaderModule(device, fragment, nullptr);
   return result == VK_SUCCESS;
 }
@@ -5137,16 +5386,52 @@ bool VulkanRenderTargetCache::DrawColorSurfaceResolve(
   const bool swap_supported =
       kind == VulkanTextureCache::kColorSurface8888 ||
       kind == VulkanTextureCache::kColorSurface2101010;
+  const bool raw_copy = rt_format_matches(edram_format) &&
+                        (!info.copy_dest_info.copy_dest_swap ||
+                         swap_supported) &&
+                        !info.copy_dest_info.copy_dest_exp_bias &&
+                        info.color_edram_info.msaa_samples ==
+                            xenos::MsaaSamples::k1X;
+  const bool source_7e3 =
+      edram_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT ||
+      edram_format == xenos::ColorRenderTargetFormat::
+                          k_2_10_10_10_FLOAT_AS_16_16_16_16;
+  const auto sample_select = info.copy_dest_coordinate_info.copy_sample_select;
+  ColorSurfaceConvert convert = kColorSurfaceRaw;
+  if (!raw_copy && cvars::vulkan_color_surface_resolve_convert &&
+      cvars::vulkan_color_surface_resolve_wide &&
+      (source_7e3 ||
+       edram_format == xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
+       edram_format == xenos::ColorRenderTargetFormat::k_2_10_10_10 ||
+       edram_format == xenos::ColorRenderTargetFormat::
+                           k_2_10_10_10_AS_10_10_10_10) &&
+      (!swap_supported || info.copy_dest_info.copy_dest_number ==
+                              xenos::SurfaceNumberFormat::
+                                  kUnsignedRepeatingFraction)) {
+    if (info.color_edram_info.msaa_samples == xenos::MsaaSamples::k1X) {
+      if (xenos::IsSingleCopySampleSelected(sample_select)) {
+        convert = kColorSurfaceConvert1x;
+      }
+    } else if (info.color_edram_info.msaa_samples == xenos::MsaaSamples::k4X &&
+               cvars::vulkan_direct_host_resolve_2x2) {
+      if (xenos::IsSingleCopySampleSelected(sample_select)) {
+        convert = kColorSurfaceConvert4xSample;
+      } else if (sample_select == xenos::CopySampleSelect::k0123) {
+        convert = kColorSurfaceConvert4xAverage;
+      }
+    }
+  }
   if (GetPath() != Path::kHostRenderTargets || info.IsCopyingDepth() ||
       kind == VulkanTextureCache::kColorSurfaceKindCount ||
       (kind != VulkanTextureCache::kColorSurface8888 &&
        !cvars::vulkan_color_surface_resolve_wide) ||
-      !rt_format_matches(edram_format) ||
-      (info.copy_dest_info.copy_dest_swap && !swap_supported) ||
+      (convert == kColorSurfaceRaw &&
+       (!rt_format_matches(edram_format) ||
+        (info.copy_dest_info.copy_dest_swap && !swap_supported) ||
+        info.copy_dest_info.copy_dest_exp_bias)) ||
       IsDrawResolutionScaled() || info.copy_dest_info.copy_dest_array ||
       uint32_t(info.copy_dest_info.copy_dest_endian) >= 4 ||
       info.copy_dest_x0 || info.copy_dest_y0 ||
-      info.copy_dest_info.copy_dest_exp_bias ||
       (info.rb_copy_control.copy_command != xenos::CopyCommand::kRaw &&
        info.rb_copy_control.copy_command != xenos::CopyCommand::kConvert)) {
     ++stats.fallback_schema;
@@ -5168,12 +5453,14 @@ bool VulkanRenderTargetCache::DrawColorSurfaceResolve(
     }
     return false;
   }
-  if (info.color_edram_info.msaa_samples != xenos::MsaaSamples::k1X ||
-      !xenos::IsSingleCopySampleSelected(info.copy_dest_coordinate_info.copy_sample_select)) {
+  if (convert == kColorSurfaceRaw &&
+      (info.color_edram_info.msaa_samples != xenos::MsaaSamples::k1X ||
+       !xenos::IsSingleCopySampleSelected(sample_select))) {
     ++stats.fallback_msaa;
     return false;
   }
-  if (kind != VulkanTextureCache::kColorSurface8888) {
+  if (convert == kColorSurfaceRaw &&
+      kind != VulkanTextureCache::kColorSurface8888) {
     // Exactly the resolves the guest-memory path copies raw (fast shader):
     // number format, exponent bias and gamma conversions stay there.
     draw_util::ResolveCopyShaderConstants copy_constants;
@@ -5203,7 +5490,10 @@ bool VulkanRenderTargetCache::DrawColorSurfaceResolve(
       return false;
     }
     const auto key = rt->key();
-    if (key.is_depth || !rt_format_matches(key.GetColorFormat()) ||
+    if (key.is_depth ||
+        !(convert == kColorSurfaceRaw
+              ? rt_format_matches(key.GetColorFormat())
+              : key.GetColorFormat() == GetColorResourceFormat(edram_format)) ||
         key.msaa_samples != xenos::MsaaSamples::k1X || GetKeyScaleX(key) != 1 ||
         GetKeyScaleY(key) != 1 || !key.GetPitchTiles() ||
         rt->current_layout() == VK_IMAGE_LAYOUT_UNDEFINED ||
@@ -5232,7 +5522,7 @@ bool VulkanRenderTargetCache::DrawColorSurfaceResolve(
     ++stats.fallback_owner;
     return false;
   }
-  if (!EnsureColorSurfacePipeline(kind)) {
+  if (!EnsureColorSurfacePipeline(kind, convert)) {
     ++stats.fallback_resource;
     return false;
   }
@@ -5278,6 +5568,11 @@ bool VulkanRenderTargetCache::DrawColorSurfaceResolve(
                          command_processor_.GetCurrentFrame());
   }
   command_processor_.SubmitBarriers(true);
+  const float sample_scale =
+      convert == kColorSurfaceConvert4xAverage ? 0.25f : 1.0f;
+  const float color_scale =
+      std::ldexp(sample_scale, info.copy_dest_info.copy_dest_exp_bias);
+  const float alpha_scale = source_7e3 ? sample_scale : color_scale;
   for (const auto& target : targets) {
     texture_cache.BeginDepthSurfaceTarget(target);
     command_processor_.SubmitBarriers(true);
@@ -5287,7 +5582,9 @@ bool VulkanRenderTargetCache::DrawColorSurfaceResolve(
     begin.renderArea.extent = {target.width, target.height};
     commands.CmdVkBeginRenderPass(&begin, VK_SUBPASS_CONTENTS_INLINE);
     command_processor_.BindExternalGraphicsPipeline(
-        color_surface_pipeline_[kind]);
+        convert == kColorSurfaceRaw
+            ? color_surface_pipeline_[kind]
+            : color_surface_convert_pipeline_[kind][convert]);
     VkViewport viewport = {0, 0, float(target.width), float(target.height), 0, 1};
     command_processor_.SetViewport(viewport);
     VkRect2D scissor = {{0, 0}, {target.width, target.height}};
@@ -5302,7 +5599,11 @@ bool VulkanRenderTargetCache::DrawColorSurfaceResolve(
           rt.key().GetPitchTiles(), uint32_t(info.coordinate_info.edram_offset_x_div_8) << 3,
           uint32_t(info.coordinate_info.edram_offset_y_div_8) << 3, rect.row_first, rect.rows,
           rect.row_first_start, rect.row_last_end, width_tiles,
-          uint32_t(info.copy_dest_info.copy_dest_swap)};
+          uint32_t(info.copy_dest_info.copy_dest_swap),
+          xe::memory::Reinterpret<uint32_t>(color_scale),
+          xe::memory::Reinterpret<uint32_t>(alpha_scale),
+          uint32_t(sample_select) & 3,
+          xe::memory::Reinterpret<uint32_t>(source_7e3 ? 31.875f : 1.0f)};
       commands.CmdVkPushConstants(color_surface_pipeline_layout_,
           VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), constants);
       commands.CmdVkDraw(3, 1, 0, 0);
@@ -5444,8 +5745,7 @@ bool VulkanRenderTargetCache::EnsureStencilCopyPipeline() {
   ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = module; ci.stage.pName = "main";
   ci.layout = stencil_copy_pipeline_layout_;
-  const auto result = dfn.vkCreateComputePipelines(vk->device(), VK_NULL_HANDLE, 1, &ci,
-      nullptr, &stencil_copy_pipeline_);
+  const auto result = CreateStoredPipeline(ci, &stencil_copy_pipeline_);
   dfn.vkDestroyShaderModule(vk->device(), module, nullptr);
   return result == VK_SUCCESS;
 }
@@ -5583,8 +5883,7 @@ bool VulkanRenderTargetCache::EnsureDepthMaterializePipeline() {
   ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = module; ci.stage.pName = "main";
   ci.layout = depth_materialize_pipeline_layout_;
-  const auto result = dfn.vkCreateComputePipelines(vk->device(), VK_NULL_HANDLE, 1, &ci,
-      nullptr, &depth_materialize_pipeline_);
+  const auto result = CreateStoredPipeline(ci, &depth_materialize_pipeline_);
   dfn.vkDestroyShaderModule(vk->device(), module, nullptr);
   return result == VK_SUCCESS;
 }
@@ -5833,8 +6132,7 @@ bool VulkanRenderTargetCache::EnsureColorMaterializePipeline(
   ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = module; ci.stage.pName = "main";
   ci.layout = depth_materialize_pipeline_layout_;
-  const auto result = dfn.vkCreateComputePipelines(vk->device(), VK_NULL_HANDLE, 1, &ci,
-      nullptr, &color_materialize_pipeline_[kind]);
+  const auto result = CreateStoredPipeline(ci, &color_materialize_pipeline_[kind]);
   dfn.vkDestroyShaderModule(vk->device(), module, nullptr);
   return result == VK_SUCCESS;
 }
@@ -5927,6 +6225,37 @@ bool VulkanRenderTargetCache::TryDeferredDepthSurfaceResolve(
   // A skipped resolve (2P) pays for its R32 draw (2P). Loader savings are
   // counted only if a guest binding actually uses that snapshot.
   return true;
+}
+
+void VulkanRenderTargetCache::LogResolveTable(
+    const draw_util::ResolveInfo& info, const char* path) {
+  static std::map<std::string, uint32_t> table;
+  static uint32_t count = 0;
+  static uint64_t first_frame = 0;
+  const uint64_t frame = command_processor_.GetCurrentFrame();
+  if (!count) first_frame = frame;
+  const bool depth = info.IsCopyingDepth();
+  const auto& edram = depth ? info.depth_edram_info : info.color_edram_info;
+  ++table[fmt::format(
+      "{}{} msaa{} -> {} {}x{} at {},{} dest={:08X} sel={} bias={} num={} "
+      "swap={} {}{}",
+      depth ? "depth" : "color", uint32_t(edram.format),
+      uint32_t(edram.msaa_samples),
+      uint32_t(info.copy_dest_info.copy_dest_format),
+      info.coordinate_info.width_div_8 << 3, info.height_div_8 << 3,
+      info.copy_dest_x0, info.copy_dest_y0, info.copy_dest_base,
+      uint32_t(info.copy_dest_coordinate_info.copy_sample_select),
+      int32_t(info.copy_dest_info.copy_dest_exp_bias),
+      uint32_t(info.copy_dest_info.copy_dest_number),
+      uint32_t(info.copy_dest_info.copy_dest_swap), path,
+      command_processor_.deferred_resolve_recording_ ? " tail" : "")];
+  if (++count < uint32_t(cvars::log_resolve_table)) return;
+  const double frames = double(std::max(frame - first_frame, uint64_t(1)));
+  for (const auto& entry : table) {
+    XELOGI("ResolveTable: {:.2f}/fr {}", entry.second / frames, entry.first);
+  }
+  table.clear();
+  count = 0;
 }
 
 bool VulkanRenderTargetCache::MaterializeDepthSurface(
@@ -6246,15 +6575,16 @@ bool VulkanRenderTargetCache::Resolve(
             texture_cache, written_address_out, written_length_out);
         direct_host_used = copied;
       }
+      if (cvars::log_resolve_table > 0) {
+        LogResolveTable(resolve_info, surface_resolve_taken ? "surface"
+                                      : direct_host_used   ? "direct"
+                                                           : "dump");
+      }
       if (!copied && untile_row_offset_pixels_) {
-        static uint32_t untile_dump_logged = 0;
-        if (untile_dump_logged < 16) {
-          ++untile_dump_logged;
-          XELOGE(
-              "Untile: a strip resolve at row offset {} fell back to the EDRAM "
-              "dump path, which reads the first strip's rows",
-              untile_row_offset_pixels_);
-        }
+        // The EDRAM dump below has no row offset and would read the first
+        // strip's rows. This frame is lost; if it keeps
+        // happening the next ones are drawn in strips.
+        command_processor_.DisableUntiling(untile_row_offset_pixels_);
       }
       if (!copied || (cvars::vulkan_in_pass_resolve_debug_dump &&
                       !surface_resolve_taken)) {
@@ -12440,9 +12770,7 @@ VkPipeline VulkanRenderTargetCache::GetResolveInPassPipeline(
   pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
   pipeline_create_info.basePipelineIndex = -1;
   VkPipeline pipeline = VK_NULL_HANDLE;
-  if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-                                    &pipeline_create_info, nullptr,
-                                    &pipeline) != VK_SUCCESS) {
+  if (CreateStoredPipeline(pipeline_create_info, &pipeline) != VK_SUCCESS) {
     XELOGE(
         "VulkanRenderTargetCache: Failed to create the in-pass resolve "
         "pipeline for render pass key 0x{:08X} slot {}",
@@ -12728,9 +13056,7 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
   pipeline_create_info.subpass = 0;
   pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
   pipeline_create_info.basePipelineIndex = -1;
-  if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-                                    &pipeline_create_info, nullptr,
-                                    &pipelines[0]) != VK_SUCCESS) {
+  if (CreateStoredPipeline(pipeline_create_info, &pipelines[0]) != VK_SUCCESS) {
     XELOGE(
         "VulkanRenderTargetCache: Failed to create the render target ownership "
         "transfer pipeline for render pass 0x{:08X}, shader 0x{:08X}",
@@ -12753,9 +13079,7 @@ VkPipeline const* VulkanRenderTargetCache::GetTransferPipelines(
               : i;
       sample_id_specialization_constant = host_sample_index;
       sample_mask = uint32_t(1) << host_sample_index;
-      if (dfn.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-                                        &pipeline_create_info, nullptr,
-                                        &pipelines[i]) != VK_SUCCESS) {
+      if (CreateStoredPipeline(pipeline_create_info, &pipelines[i]) != VK_SUCCESS) {
         XELOGE(
             "VulkanRenderTargetCache: Failed to create the render target "
             "ownership transfer pipeline for render pass 0x{:08X}, shader "
@@ -14876,11 +15200,29 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(DumpPipelineKey key) {
 
   // Create the pipeline, and store the handle even if creation fails not to try
   // to create it again later.
-  VkPipeline pipeline = ui::vulkan::util::CreateComputePipeline(
-      command_processor_.GetVulkanDevice(),
-      key.is_depth ? dump_pipeline_layout_depth_ : dump_pipeline_layout_color_,
-      reinterpret_cast<const uint32_t*>(shader_code.data()),
+  VkPipeline pipeline = VK_NULL_HANDLE;
+  const ui::vulkan::VulkanDevice* const dump_device =
+      command_processor_.GetVulkanDevice();
+  const VkShaderModule dump_module = ui::vulkan::util::CreateShaderModule(
+      dump_device, reinterpret_cast<const uint32_t*>(shader_code.data()),
       sizeof(uint32_t) * shader_code.size());
+  if (dump_module != VK_NULL_HANDLE) {
+    VkComputePipelineCreateInfo dump_create_info = {
+        VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    dump_create_info.stage.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    dump_create_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    dump_create_info.stage.module = dump_module;
+    dump_create_info.stage.pName = "main";
+    dump_create_info.layout =
+        key.is_depth ? dump_pipeline_layout_depth_ : dump_pipeline_layout_color_;
+    dump_create_info.basePipelineIndex = -1;
+    if (CreateStoredPipeline(dump_create_info, &pipeline) != VK_SUCCESS) {
+      pipeline = VK_NULL_HANDLE;
+    }
+    dump_device->functions().vkDestroyShaderModule(dump_device->device(),
+                                                   dump_module, nullptr);
+  }
   if (pipeline == VK_NULL_HANDLE) {
     XELOGE(
         "VulkanRenderTargetCache: Failed to create a render target dumping "

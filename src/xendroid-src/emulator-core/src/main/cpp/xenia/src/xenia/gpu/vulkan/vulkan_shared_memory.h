@@ -85,6 +85,7 @@ class VulkanSharedMemory : public SharedMemory {
   struct UmaProviderStats {
     uint64_t published = 0, reused = 0, refused = 0;
     uint64_t cpu_copies = 0, cpu_waits = 0, copied_bytes = 0;
+    uint64_t nonblocking_polls = 0;
   };
   UmaProviderStats TakeUmaProviderStats();
   bool IsRangeValidInSurface(uint32_t start, uint32_t length) const override;
@@ -95,6 +96,8 @@ class VulkanSharedMemory : public SharedMemory {
                                 bool for_gpu = false);
   void PrepareForCpuAccess(uint32_t start, uint32_t length) override;
   void ServiceDepthRequests();
+  // CP only: a CPU thread waits for a resolve the GPU is still working on.
+  bool AreDepthRequestsAwaiting() const { return depth_requests_awaiting_; }
   bool depth_materializing() const { return depth_materializing_; }
   struct DepthProviderStats {
     uint64_t published = 0, published_bytes = 0;
@@ -318,6 +321,14 @@ class VulkanSharedMemory : public SharedMemory {
   // Starts of surfaces the CPU read -> remaining resolves to skip (CP only,
   // written under the global critical region by the CP materialization).
   std::unordered_map<uint32_t, uint32_t> surface_cpu_read_skips_;
+  // vulkan_surface_readback_history: starts of surfaces written back because
+  // something read them -> resolves left to send straight to memory, and the
+  // number of them last time.
+  struct SurfaceReadback {
+    uint32_t skip = 0;
+    uint32_t backoff = 0;
+  };
+  std::unordered_map<uint32_t, SurfaceReadback> surface_readbacks_;
   void* depth_read_callback_ = nullptr;
   DepthProviderStats depth_provider_stats_;
   struct MaterializeCaller {
@@ -333,6 +344,11 @@ class VulkanSharedMemory : public SharedMemory {
   std::atomic<bool> depth_request_pending_{false};
   std::atomic<uint32_t> depth_cpu_waiters_{0};
   bool depth_materializing_ = false;
+  // readback_resolve_uma_nonblocking, CP only.
+  void ServiceDepthRequestsNonBlocking();
+  void FinishRequestedUmaResolves(uint32_t start, uint32_t length);
+  bool depth_requests_awaiting_ = false;
+  uint64_t depth_next_poll_tick_ = 0;
   // CP-only union of the records that may be pending (only the CP publishes
   // and retires them): RequestRange outside it skips the locked scan. Grows on
   // publish, shrinks when the publish drops retired records.

@@ -2,7 +2,11 @@ package xendroid.compose.ui.about
 
 import xendroid.compose.l10n
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -18,6 +22,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import xendroid.compose.Emulator
 
 private val TITLE get() = l10n("Xendroid — Xbox 360 emulation on Android.", "Xendroid — emulazione Xbox 360 su Android.")
+
+private const val DONATE_URL = "https://ko-fi.com/degroucho"
+
+fun openDonatePage(context: Context) {
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL))) }
+        .onFailure { Toast.makeText(context, DONATE_URL, Toast.LENGTH_LONG).show() }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,6 +74,18 @@ fun AboutScreen(onBack: () -> Unit) {
 
             Text(l10n("Device", "Dispositivo"), style = MaterialTheme.typography.titleMedium)
             SelectionContainerText(deviceInfo)
+            Spacer(Modifier.height(16.dp))
+
+            Text(l10n("Support the project", "Sostieni il progetto"), style = MaterialTheme.typography.titleMedium)
+            Text(
+                l10n(
+                    "The app is free. If it runs your games, a small donation helps the work go on.",
+                    "L'app è gratuita. Se fa girare i tuoi giochi, una piccola donazione aiuta ad andare avanti.",
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { openDonatePage(context) }) { Text(l10n("Donate on Ko-fi", "Dona su Ko-fi")) }
             Spacer(Modifier.height(16.dp))
 
             Button(onClick = { showLicenses = true }) { Text(l10n("Open source licenses", "Licenze open source")) }

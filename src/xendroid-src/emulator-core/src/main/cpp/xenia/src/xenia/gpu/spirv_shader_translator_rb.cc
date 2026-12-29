@@ -1586,7 +1586,8 @@ void SpirvShaderTranslator::CompleteFragmentShader_DSV_DepthTo24Bit() {
   bool is_float24 = DSV_IsWritingFloat24Depth();
   bool apply_polygon_offset =
       DSV_IsApplyingPolygonOffset() && !shader_writes_depth;
-  assert_true(shader_writes_depth || is_float24 || apply_polygon_offset);
+  assert_true(shader_writes_depth || is_float24 || apply_polygon_offset ||
+              DSV_IsPassingDepthThrough());
 
   // Source depth from guest oDepth, or from raster depth for float24 conversion
   // and the host RT decal path.

@@ -14,6 +14,7 @@
 
 #include "xenia/base/assert.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
 #include "xenia/cpu/processor.h"
 
@@ -100,13 +101,13 @@ ThreadState::~ThreadState() {
   }
 }
 
-void ThreadState::Bind(ThreadState* thread_state) {
+XE_FIBER_TLS_ACCESS void ThreadState::Bind(ThreadState* thread_state) {
   thread_state_ = thread_state;
 }
 
-ThreadState* ThreadState::Get() { return thread_state_; }
+XE_FIBER_TLS_ACCESS ThreadState* ThreadState::Get() { return thread_state_; }
 
-uint32_t ThreadState::GetThreadID() {
+XE_FIBER_TLS_ACCESS uint32_t ThreadState::GetThreadID() {
   return thread_state_ ? thread_state_->thread_id_ : 0xFFFFFFFF;
 }
 

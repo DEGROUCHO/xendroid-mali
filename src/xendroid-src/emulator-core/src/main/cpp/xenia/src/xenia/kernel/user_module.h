@@ -48,6 +48,7 @@ class UserModule : public XModule {
     kModuleFormatElf,
   };
 
+  bool is_xex() const { return module_format_ == kModuleFormatXex; }
   const xe::cpu::XexModule* xex_module() const {
     assert_true(module_format_ == kModuleFormatXex);
     return reinterpret_cast<xe::cpu::XexModule*>(processor_module_);

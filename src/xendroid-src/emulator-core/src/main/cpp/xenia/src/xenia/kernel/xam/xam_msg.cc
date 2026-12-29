@@ -55,15 +55,23 @@ X_HRESULT xeXMsgStartIORequestEx(uint32_t app, uint32_t message,
                                  uint32_t buffer_length,
                                  XMSGSTARTIOREQUEST_UNKNOWNARG* unknown) {
   auto result = kernel_state()->app_manager()->DispatchMessageAsync(
-      app, message, buffer_ptr, buffer_length);
+      app, message, buffer_ptr, buffer_length, overlapped_ptr);
   if (result == X_E_NOTFOUND) {
     XELOGE("XMsgStartIORequestEx: app {:08X} undefined", app);
     result = X_E_INVALIDARG;
     XThread::SetLastError(X_ERROR_NOT_FOUND);
-  }
-  if (overlapped_ptr) {
-    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
-    result = X_ERROR_IO_PENDING;
+    if (overlapped_ptr) {
+      kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+      result = X_ERROR_IO_PENDING;
+    }
+  } else if (!overlapped_ptr) {
+    // xam waits for the request, leaves its result as the last error and
+    // returns that it was queued.
+    XThread::SetLastError(result);
+    return X_E_SUCCESS;
+  } else if (result == X_ERROR_IO_PENDING) {
+    // Queued, the overlapped carries the result.
+    result = X_E_SUCCESS;
   }
   if (result == X_ERROR_SUCCESS || result == X_ERROR_IO_PENDING) {
     XThread::SetLastError(0);

@@ -125,6 +125,35 @@ static qword_result_t KeQueryInterruptTime_entry(const ppc_context_t& ctx) {
   return xe::load_and_swap<uint64_t>(&bundle->interrupt_time);
 }
 DECLARE_XBOXKRNL_EXPORT1(KeQueryInterruptTime, kNone, kImplemented);
+struct X_ETX_PRODUCER_REGISTRATION {
+  xe::be<uint32_t> size;
+  uint8_t unk_04[0x3C];
+};
+static_assert_size(X_ETX_PRODUCER_REGISTRATION, 0x40);
+
+dword_result_t EtxProducerRegister_entry(dword_t provider, lpvoid_t events,
+                                         dword_t event_count, dword_t flags,
+                                         dword_t registration_size,
+                                         lpvoid_t registration) {
+  if (registration_size < 0x40 || !registration) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  registration.Zero(registration_size);
+  registration.as<X_ETX_PRODUCER_REGISTRATION*>()->size =
+      uint32_t(registration_size);
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(EtxProducerRegister, kNone, kStub);
+
+dword_result_t EtxProducerUnregister_entry(
+    pointer_t<X_ETX_PRODUCER_REGISTRATION> registration) {
+  if (!registration || registration->size < 0x40) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(EtxProducerUnregister, kNone, kStub);
+
 }  // namespace xboxkrnl
 }  // namespace kernel
 }  // namespace xe

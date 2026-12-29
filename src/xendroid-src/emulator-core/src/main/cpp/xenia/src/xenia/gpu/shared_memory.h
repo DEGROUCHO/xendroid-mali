@@ -44,6 +44,8 @@ class SharedMemory {
       (kGpuWrittenHistoryPageCount + 63) / 64;
 
   virtual ~SharedMemory();
+
+  Memory& memory() const { return memory_; }
   // Call in the implementation-specific ClearCache.
   virtual void ClearCache();
   virtual void SetSystemPageBlocksValidWithGpuDataWritten();
@@ -241,6 +243,17 @@ class SharedMemory {
   // memory copy. Hold the global critical region if relying on this for state
   // transitions such as watch installation.
   bool IsRangeValid(uint32_t start, uint32_t length) const;
+  // Returns whether any page in the range holds data written on the GPU rather
+  // than copied from the guest memory. Hold the global critical region.
+  bool IsAnyOfRangeGpuWritten(uint32_t start, uint32_t length) const;
+
+  // Number of GPU writes so far, for WasRangeWrittenByGpuSince.
+  uint64_t gpu_write_count() const { return gpu_write_count_; }
+  // Whether the GPU has written to any page in the range since
+  // gpu_write_count returned write_count. Also true if that was too many
+  // writes ago to tell.
+  bool WasRangeWrittenByGpuSince(uint64_t write_count, uint32_t start,
+                                 uint32_t length) const;
   // A texture filled independently may be current while its buffer pages are
   // deliberately stale. General buffer consumers must still RequestRange.
   virtual bool IsRangeValidInSurface(uint32_t start, uint32_t length) const {
@@ -336,8 +349,6 @@ class SharedMemory {
   // much).
   static constexpr uint32_t kHostGpuMemoryOptimalSparseAllocationLog2 = 22;
   static_assert(kHostGpuMemoryOptimalSparseAllocationLog2 <= kBufferSizeLog2);
-
-  Memory& memory() const { return memory_; }
 
   uint32_t page_size_log2() const { return page_size_log2_; }
 
@@ -571,6 +582,15 @@ class SharedMemory {
   // writes only copy the chunks that changed.
   uint32_t dirty_blocks_ = 0;
 
+  // Page ranges of the most recent GPU writes.
+  static constexpr uint32_t kGpuWriteHistorySize = 4096;
+  std::pair<uint32_t, uint32_t> gpu_write_history_[kGpuWriteHistorySize];
+  uint64_t gpu_write_count_ = 0;
+  void RecordGpuWrite(uint32_t page_first, uint32_t page_last) {
+    gpu_write_history_[gpu_write_count_++ % kGpuWriteHistorySize] =
+        std::make_pair(page_first, page_last);
+  }
+
   unsigned num_system_page_flags_ = 0;
 
   static std::pair<uint32_t, uint32_t> MemoryInvalidationCallbackThunk(
@@ -594,6 +614,10 @@ class SharedMemory {
         WatchNode* node_first;
         uint32_t page_first;
         uint32_t page_last;
+        // The bytes watched: a GPU write, whose extent is known to the byte,
+        // only fires the watches it overlaps.
+        uint32_t address_first;
+        uint32_t address_last;
       };
       WatchRange* next_free;
     };
@@ -635,9 +659,13 @@ class SharedMemory {
   uint32_t trace_download_page_count_ = 0;
 
   // Triggers the watches (global and per-range), removing triggered range
-  // watches.
+  // watches. With written_first / written_last, the bytes that changed, only
+  // the range watches overlapping them are triggered: a watch that merely
+  // shares a page with a GPU write keeps what it watches (with 16 KB host
+  // pages most neighbouring 4 KB-aligned textures share one).
   void FireWatches(uint32_t page_first, uint32_t page_last,
-                   bool invalidated_by_gpu);
+                   bool invalidated_by_gpu, uint32_t written_first = 0,
+                   uint32_t written_last = UINT32_MAX);
   // Unlinks and frees the range and its nodes. Call this in the global critical
   // region.
   void UnlinkWatchRange(WatchRange* range);

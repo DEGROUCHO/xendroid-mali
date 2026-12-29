@@ -17,7 +17,11 @@
 #include <jni.h>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 #include <shared_mutex>
 #include <memory>
 #include <sys/prctl.h>
@@ -938,35 +942,60 @@ namespace ae{
     }
     bool is_paused(){
         if(!g_windowed_app_ref || !g_windowed_app_ref->emu) return false;
-        return g_windowed_app_ref->emu->is_paused();
+        // A pause still being applied counts, or the resume that follows it would be skipped.
+        return runtime_state_wants_pause.load(std::memory_order_acquire) ||
+               g_windowed_app_ref->emu->is_paused();
     }
-    void pause(){
-        runtime_state_wants_pause.store(true, std::memory_order_release);
-        std::unique_lock lock(runtime_state_mutex, std::try_to_lock);
-        if (!lock.owns_lock()) {
+    // Emulator::Pause() waits for the audio worker and the GPU worker. When one of them is
+    // busy for seconds (a driver compiling pipelines, a stuck title) waiting on the Android
+    // main thread is an ANR, so a thread of its own applies the last request.
+    static std::mutex lifecycle_mutex;
+    static std::condition_variable lifecycle_request_cv, lifecycle_done_cv;
+    static uint64_t lifecycle_requested=0, lifecycle_done=0;
+    static void lifecycle_thr(){
+        for(;;){
+            uint64_t request;
+            {
+                std::unique_lock lock(lifecycle_mutex);
+                lifecycle_request_cv.wait(lock,[]{return lifecycle_requested!=lifecycle_done;});
+                request=lifecycle_requested;
+            }
+            {
+                // A snapshot in progress finishes first.
+                std::lock_guard lock(runtime_state_mutex);
+                if(g_windowed_app_ref && g_windowed_app_ref->emu){
+                    if(runtime_state_wants_pause.load(std::memory_order_acquire))
+                        g_windowed_app_ref->emu->Pause();
+                    else
+                        g_windowed_app_ref->emu->Resume();
+                }
+            }
+            {
+                std::lock_guard lock(lifecycle_mutex);
+                lifecycle_done=request;
+            }
+            lifecycle_done_cv.notify_all();
+        }
+    }
+    static void lifecycle_apply(bool want_pause){
+        static std::once_flag started;
+        std::call_once(started,[]{std::thread(lifecycle_thr).detach();});
+        std::unique_lock lock(lifecycle_mutex);
+        runtime_state_wants_pause.store(want_pause, std::memory_order_release);
+        const uint64_t request=++lifecycle_requested;
+        lifecycle_request_cv.notify_one();
+        // The snapshot applies the last request itself when it ends.
+        if (runtime_state_busy.load(std::memory_order_acquire)) {
             runtime_state_lifecycle_pending.store(true, std::memory_order_release);
             return;
         }
-        // DIRECT call on the calling (Android main) thread. Emulator::Pause() is
-        // idempotent and blocks internally on the audio pause_fence_ + the GPU-worker
-        // fence; the only requirement is the caller is not the audio worker, the GPU
-        // worker, or a guest XThread -- the main thread satisfies all three. Do NOT
-        // marshal via CallInUIThread (that is the surface-marshaling path; redundant +
-        // would stall the paint pump). g_windowed_app_ref->emu is null until the detached
-        // boot thread populates it, so guard exactly like is_paused()/is_running().
-        if(g_windowed_app_ref && g_windowed_app_ref->emu)
-            g_windowed_app_ref->emu->Pause();
+        // Normally done within a frame, so callers still find the emulator parked.
+        if(!lifecycle_done_cv.wait_for(lock,std::chrono::milliseconds(1000),
+                                       [request]{return lifecycle_done>=request;}))
+            LOGW("%s still being applied after 1 s",want_pause?"pause":"resume");
     }
-    void resume(){
-        runtime_state_wants_pause.store(false, std::memory_order_release);
-        std::unique_lock lock(runtime_state_mutex, std::try_to_lock);
-        if (!lock.owns_lock()) {
-            runtime_state_lifecycle_pending.store(true, std::memory_order_release);
-            return;
-        }
-        if(g_windowed_app_ref && g_windowed_app_ref->emu)
-            g_windowed_app_ref->emu->Resume();
-    }
+    void pause(){ lifecycle_apply(true); }
+    void resume(){ lifecycle_apply(false); }
     std::string runtime_state(int operation, const std::string& path) {
         if (!g_app_context || !g_windowed_app_ref || !g_windowed_app_ref->emu)
             return "No running emulator";

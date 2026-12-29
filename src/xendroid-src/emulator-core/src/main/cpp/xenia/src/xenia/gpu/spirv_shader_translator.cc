@@ -9,6 +9,7 @@
 
 #include "xenia/gpu/spirv_shader_translator.h"
 
+#include <unordered_set>
 #include <cstddef>
 #include <cstdint>
 
@@ -323,7 +324,11 @@ SpirvShaderTranslator::Features::Features(
                VK_DRIVER_ID_ARM_PROPRIETARY &&
            vulkan_device->properties().maliDriverRelease >= 49 &&
            vulkan_device->properties()
-               .shaderSignedZeroInfNanPreserveFloat32)) {
+               .shaderSignedZeroInfNanPreserveFloat32)),
+      mali_discard_keeps_stencil(
+          vulkan_device->properties().maliDiscardKeepsStencil),
+      mali_constant_varying_bug(
+          vulkan_device->properties().maliConstantVaryingBug) {
   // Check for SPIR-V version override from CVAR.
   const std::string& override_version = cvars::spirv_version_override;
   if (override_version == "1.0") {
@@ -1263,6 +1268,30 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
     function_main_->addBlock(main_loop_continue_);
     builder_->setBuildPoint(main_loop_continue_);
     if (has_main_switch) {
+      // Drop the jumps from blocks control flow never reaches, such as guest
+      // code after an exece. The builder removes those blocks when writing the
+      // module, but not the OpPhi parents naming them, which leaves the module
+      // invalid.
+      std::unordered_set<spv::Id> reachable_blocks;
+      spv::inReadableOrder(
+          function_main_->getEntryBlock(),
+          [&reachable_blocks](spv::Block* block, spv::ReachReason reason,
+                              spv::Block* header) {
+            if (reason == spv::ReachViaControlFlow) {
+              reachable_blocks.insert(block->getId());
+            }
+          });
+      size_t reachable_operand_count = 0;
+      for (size_t i = 0; i + 1 < main_switch_next_pc_phi_operands_.size();
+           i += 2) {
+        if (reachable_blocks.count(main_switch_next_pc_phi_operands_[i + 1])) {
+          main_switch_next_pc_phi_operands_[reachable_operand_count++] =
+              main_switch_next_pc_phi_operands_[i];
+          main_switch_next_pc_phi_operands_[reachable_operand_count++] =
+              main_switch_next_pc_phi_operands_[i + 1];
+        }
+      }
+      main_switch_next_pc_phi_operands_.resize(reachable_operand_count);
       // OpPhi, if added, must be the first in the block.
       // If labels were added, but not jumps (for example, due to the call
       // instruction not being implemented as of October 18, 2020), send an
@@ -1387,7 +1416,7 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
     // FSI handles depth manually.
     if (!edram_fragment_shader_interlock_ &&
         (current_shader().writes_depth() || DSV_IsWritingFloat24Depth() ||
-         DSV_IsApplyingPolygonOffset())) {
+         DSV_IsApplyingPolygonOffset() || DSV_IsPassingDepthThrough())) {
       builder_->addExecutionMode(function_main_,
                                  spv::ExecutionModeDepthReplacing);
       // Truncating float24 conversion of the rasterizer's own depth rounds
@@ -3248,6 +3277,39 @@ void SpirvShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
         position_v2);
     spv::Id position_final = select_rect_list_value(
         position_v0, position_v1, position_v2, position_v3, type_float4_);
+    // A zero W that the hardware takes the reciprocal of puts the vertex at
+    // infinity along its XY, so a rectangle of such vertices covers the whole
+    // scissor (4D53085B writes the alpha of its character preview with a
+    // (x, y, 0, 0) rectangle). The host rasterizer is not given a W of 0, as
+    // what it draws for a primitive with no finite vertex differs between
+    // hosts, down to nothing: the XY is scaled far outside the viewport and W
+    // is made 1 instead.
+    {
+      spv::Id position_final_w =
+          builder_->createCompositeExtract(position_final, type_float_, 3);
+      spv::Id is_w_zero = builder_->createBinOp(
+          spv::OpLogicalAnd, type_bool_, is_w_not_reciprocal,
+          builder_->createBinOp(spv::OpFOrdEqual, type_bool_, position_final_w,
+                                const_float_0_));
+      uint_vector_temp_.clear();
+      uint_vector_temp_.push_back(0);
+      uint_vector_temp_.push_back(1);
+      spv::Id position_infinite_xy = builder_->createNoContractionBinOp(
+          spv::OpVectorTimesScalar, type_float2_,
+          builder_->createRvalueSwizzle(spv::NoPrecision, type_float2_,
+                                        position_final, uint_vector_temp_),
+          builder_->makeFloatConstant(float(1 << 20)));
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(position_infinite_xy);
+      id_vector_temp_.push_back(
+          builder_->createCompositeExtract(position_final, type_float_, 2));
+      id_vector_temp_.push_back(const_float_1_);
+      position_final = builder_->createTriOp(
+          spv::OpSelect, type_float4_,
+          builder_->smearScalar(spv::NoPrecision, is_w_zero, type_bool4_),
+          builder_->createCompositeConstruct(type_float4_, id_vector_temp_),
+          position_final);
+    }
     position_final = builder_->createTriOp(
         spv::OpSelect, type_float4_,
         builder_->smearScalar(spv::NoPrecision, rect_positions_have_nan,
@@ -3285,6 +3347,37 @@ void SpirvShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
                             input_output_interpolators_[interpolator_index]);
     }
   }
+  if (features_.mali_constant_varying_bug &&
+      input_vertex_index_ != spv::NoResult) {
+    // An output that is a plain copy of a constant is lost by the driver's
+    // compiler. Adding a zero it can't know to be one makes it computed.
+    spv::Id unknown_zero = builder_->createTriOp(
+        spv::OpSelect, type_float_,
+        builder_->createBinOp(
+            spv::OpIEqual, type_bool_,
+            builder_->createLoad(input_vertex_index_, spv::NoPrecision),
+            builder_->makeIntConstant(INT32_MIN)),
+        const_float_1_, const_float_0_);
+    spv::Id unknown_zero_float4 = builder_->smearScalar(
+        spv::NoPrecision, unknown_zero, type_float4_);
+    uint32_t computed_interpolators_remaining =
+        GetModificationInterpolatorMask();
+    uint32_t computed_interpolator_index;
+    while (xe::bit_scan_forward(computed_interpolators_remaining,
+                                &computed_interpolator_index)) {
+      computed_interpolators_remaining &=
+          ~(UINT32_C(1) << computed_interpolator_index);
+      spv::Id interpolator_ptr =
+          input_output_interpolators_[computed_interpolator_index];
+      builder_->createStore(
+          builder_->createNoContractionBinOp(
+              spv::OpFAdd, type_float4_,
+              builder_->createLoad(interpolator_ptr, spv::NoPrecision),
+              unknown_zero_float4),
+          interpolator_ptr);
+    }
+  }
+
   spv::Id guest_position = builder_->createLoad(position_ptr, spv::NoPrecision);
 
   // Check if the shader already returns W, not 1/W, and if it doesn't, turn 1/W
@@ -3838,7 +3931,7 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
   // - and must do so per-sample for MSAA antialiasing of intersections.
   bool need_frag_coord =
       edram_fragment_shader_interlock_ || param_gen_needed || IsSampleRate() ||
-      DSV_IsApplyingPolygonOffset() ||
+      DSV_IsApplyingPolygonOffset() || DSV_IsPassingDepthThrough() ||
       (!edram_fragment_shader_interlock_ && !is_depth_only_fragment_shader_ &&
        current_shader().writes_color_target(0) &&
        !IsExecutionModeEarlyFragmentTests() && !IsAlphaToCoverageExcluded());
@@ -3931,7 +4024,7 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
   // the narrow host RT decal path. FSI manages depth in EDRAM instead.
   if (!edram_fragment_shader_interlock_ &&
       (current_shader().writes_depth() || DSV_IsWritingFloat24Depth() ||
-       DSV_IsApplyingPolygonOffset())) {
+       DSV_IsApplyingPolygonOffset() || DSV_IsPassingDepthThrough())) {
     output_fragment_depth_ = builder_->createVariable(
         spv::NoPrecision, spv::StorageClassOutput, type_float_, "gl_FragDepth");
     builder_->addDecoration(output_fragment_depth_, spv::DecorationBuiltIn,

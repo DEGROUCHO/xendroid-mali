@@ -112,6 +112,11 @@ fun inFloatingStickZone(pos: Offset, size: IntSize): Boolean =
 fun inFloatingLookZone(pos: Offset, size: IntSize): Boolean =
     pos.x > size.width * 0.55f && pos.y > size.height * 0.22f
 
+/** Pure: claimed pointers that are no longer on the screen. An event lists every finger still
+ *  down, so a claim missing from it lost its release (the window resized or a panel opened
+ *  mid-press). Kept, it would hold its button down and every later tap on it would do nothing. */
+fun lostPointers(claimed: Set<Long>, onScreen: Set<Long>): Set<Long> = claimed - onScreen
+
 /** Finger travel on a held trigger that still counts as "just pressing it". */
 private const val AIM_DRAG_DEAD_DP = 14f
 
@@ -250,6 +255,24 @@ fun GamepadOverlay(
                         while (true) {
                             val ev = awaitPointerEvent()
                             onUserInteraction()
+                            if (claims.isNotEmpty()) {
+                                val onScreen = ev.changes.mapTo(HashSet()) { it.id.value }
+                                for (pid in lostPointers(claims.keys.toSet(), onScreen)) {
+                                    val id = claims.remove(pid) ?: continue
+                                    pointerPos.remove(pid)
+                                    downAt.remove(pid)
+                                    if (aimOrigin.remove(pid) != null &&
+                                        claims.none { it.value == ControlId.RIGHT_STICK }) {
+                                        emitter.releaseStick(false)
+                                    }
+                                    if (claims.none { it.value == id }) {
+                                        controlsState.value.firstOrNull { it.id == id }?.let {
+                                            dispatchUp(emitter, it, dpadState)
+                                        }
+                                        stickOrigin.remove(id)
+                                    }
+                                }
+                            }
                             for (ch in ev.changes) {
                                 val pid = ch.id.value
                                 when {

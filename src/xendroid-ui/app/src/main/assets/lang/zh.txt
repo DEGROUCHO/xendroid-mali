@@ -1,0 +1,571 @@
+# Simplified Chinese. One string per line: English, a tab, the translation.
+# {0}, {1}... stand for values; keep all of them. Missing strings are shown in English.
+Automatic smoothness (120 / 60 FPS)	自动流畅度(120 / 60 FPS)
+Fixed pace at the highest rate the game can hold. Off: free framerate	以游戏能稳定保持的最高帧率固定节奏运行。关闭:帧率不固定
+Idle frame wait	空闲帧等待
+Sleeps until its turn instead of spinning	休眠到轮到自己,而不是空转
+Waiting threads rest	等待中的线程休息
+Pauses timed to the edge of each frame	停顿精确对齐每帧边界
+Fast hand-offs between game threads	游戏线程间快速切换
+More FPS when the game is below target	游戏低于目标帧率时提高 FPS
+Faster translation of loops and floating point	更快地翻译循环和浮点运算
+Same game work with less phone work	用更少的手机算力完成同样的游戏工作
+Light threads on the efficiency cores	轻量线程放到能效核心
+Fast cores stay with whatever sets the FPS	高性能核心留给决定 FPS 的线程
+Less detail when hot	发热时降低细节
+Lighter shading above about 42 °C	约 42 °C 以上使用更轻的着色
+Adaptive detail when the GPU struggles	GPU 吃力时自适应细节
+2x1 shading only while the GPU limits FPS	仅在 GPU 限制 FPS 时使用 2x1 着色
+Light antialiasing	轻量抗锯齿
+Less GPU work in games with antialiasing	在使用抗锯齿的游戏中减少 GPU 负担
+30 FPS cap	30 FPS 上限
+Halves the work in 60 FPS games: much less heat	60 FPS 游戏的工作量减半:发热大幅降低
+GPU without Vulkan: the game cannot start	GPU 不支持 Vulkan:游戏无法启动
+PC controls: WASD + mouse (F8: controller)	电脑操控:WASD + 鼠标(F8:手柄)
+Controller controls (F8: WASD + mouse)	手柄操控(F8:WASD + 鼠标)
+{0}: player {1}	{0}:玩家 {1}
+Game title not available	无法获取游戏标题
+Saving state…	正在保存状态…
+Loading state…	正在加载状态…
+Operation failed	操作失败
+Instant states available	即时存档可用
+State saved	状态已保存
+State loaded	状态已加载
+No saved state for this game	此游戏没有已保存的状态
+State deleted	状态已删除
+Turn on “Instant states” and restart the game	请开启“即时存档”并重新启动游戏
+Save made with another version or other settings: it cannot be loaded	此存档来自其他版本或其他设置,无法加载
+This game uses a feature not yet supported by states ({0})	此游戏使用了即时存档尚不支持的功能({0})
+States are not available while game plugins are active	启用游戏插件时无法使用即时存档
+States are not available while additional content is in use	使用附加内容时无法使用即时存档
+The game did not pause in time: try again in a moment	游戏未能及时暂停,请稍后再试
+Not enough memory to load the state	内存不足,无法加载状态
+Operation already in progress	操作正在进行中
+Operation failed: {0}	操作失败:{0}
+Edit layout	编辑布局
+battery {0}%	电量 {0}%
+Nothing to capture yet	暂无可截取的画面
+Image not saved	图片未保存
+Image saved to Pictures/XenDroid	图片已保存到 Pictures/XenDroid
+Image not saved: {0}	图片未保存:{0}
+Resume	继续
+Back to the game	返回游戏
+Images and saves	截图与存档
+Instant states	即时存档
+From the next game launch	下次启动游戏时生效
+Save state	保存状态
+New save of this point, with date and picture	保存当前进度,附带日期和画面
+Load state	加载状态
+Choose which save to resume from	选择从哪个存档继续
+Operation in progress…	操作进行中…
+States apply to the same game and the same settings	状态仅适用于相同的游戏和相同的设置
+Save image	保存截图
+Save this image to Pictures/XenDroid	将当前画面保存到 Pictures/XenDroid
+Copy saves	复制存档
+Copy saves to Download/XenDroid-Saves	将存档复制到 Download/XenDroid-Saves
+Session	会话
+Press again to quit	再按一次退出
+Back to library	返回游戏库
+Unsaved progress will be lost	未保存的进度将会丢失
+Closes the game after a second confirmation	再次确认后关闭游戏
+Controller rumble	手柄震动
+The controller vibrates when the game asks for it	游戏需要时手柄会震动
+Phone rumble	手机震动
+The phone vibrates when you play with the touch or built-in controls	使用触屏或内置按键时手机会震动
+Xbox button: opens and closes this menu	Xbox 键:打开和关闭此菜单
+Analog triggers: throttle and brake follow pressure	模拟扳机:油门和刹车随按压力度变化
+Sensitivity	灵敏度
+Look sensitivity	视角灵敏度
+Speed of the right stick and of aiming with RT	右摇杆和按住 RT 瞄准的速度
+Move sensitivity	移动灵敏度
+Left stick travel up to full speed	左摇杆达到全速所需的行程
+Look curve	视角曲线
+Precise slows the camera near the centre for small corrections	“精确”会降低中心附近的视角速度,便于微调
+Precise	精确
+Linear	线性
+Stick response	摇杆响应
+Reduces movement with no response; 0% turns it off	减少没有反应的行程;0% 为关闭
+Touch controls	触屏按键
+Show touch controls	显示触屏按键
+The on-screen controller	屏幕上的虚拟手柄
+Move, resize or hide each control over the game	在游戏画面上移动、缩放或隐藏每个按键
+Enlarge all controls	放大所有按键
+Each control grows by 10%	每个按键放大 10%
+Shrink all controls	缩小所有按键
+Each control shrinks by 10%	每个按键缩小 10%
+Opacity	不透明度
+How visible the controls are	按键的可见程度
+Auto-hide	自动隐藏
+They fade after this time without touches	超过此时间没有触摸就淡出
+Never	从不
+Touch behaviour	触摸行为
+Aim while holding RT	按住 RT 时瞄准
+Drag the firing thumb to move the camera	拖动开火的拇指来移动视角
+Right stick anywhere	右摇杆任意位置
+Tap an empty area on the right to look around	触摸右侧空白区域即可转动视角
+Left stick anywhere	左摇杆任意位置
+Tap an empty area on the left to move	触摸左侧空白区域即可移动
+Hold LT	保持 LT
+Tap LT to hold it down, tap again to release	点一下 LT 保持按住,再点一下松开
+Slide across A / B / X / Y	在 A / B / X / Y 间滑动
+Slide the thumb from one button to another	拇指可从一个按键滑到另一个按键
+Touch haptics	触感反馈
+A short click for each button press	每次按键时短促震动
+Frame rate	帧率
+FPS limit	FPS 限制
+Steady pace: 60 if the game holds it, otherwise 40 or 30	稳定节奏：能稳住 60 就用 60，否则 40 或 30
+Half the work in 60 FPS games: cooler phone, longer battery	60 FPS 游戏的工作量减半:手机更凉,续航更长
+As many FPS as possible. Some games may run too fast	尽可能高的 FPS。部分游戏可能运行过快
+Free	不限
+Advanced: all on is best	高级:全部开启效果最佳
+Turn all on	全部开启
+Recommended setting: all entries on	推荐设置:所有项目均开启
+A change applies from the next launch	更改将在下次启动时生效
+All on (recommended)	全部开启(推荐)
+Some entries are off	部分项目已关闭
+They apply immediately and to all games	立即生效,并应用于所有游戏
+Screen	屏幕
+Brightness	亮度
+This session only; all the way left = system	仅限本次会话;拉到最左 = 跟随系统
+System	系统
+Graphics	画面
+Graphics profile	画面方案
+Performance, balanced or quality for this game	为此游戏选择性能、均衡或画质
+Default	默认
+All graphics options	所有画面选项
+In the library: the three dots on a game, then Game settings	在游戏库中:点游戏上的三个点,然后选“游戏设置”
+Game	游戏
+Controls	操控
+Performance	性能
+On-screen statistics	屏幕统计信息
+Show	显示
+Nothing over the game. L3 + R3 shows it in game	游戏画面上不显示任何内容。游戏中按 L3 + R3 可显示
+Frames per second and the time of each frame	每秒帧数和每帧耗时
+Also CPU, GPU, memory, battery heat and what limits the FPS	另外显示 CPU、GPU、内存、电池温度以及限制 FPS 的因素
+Off	关闭
+All	全部
+Frame graph	帧时间图
+Spikes in the line are stutters	曲线上的尖峰就是卡顿
+Reset box position	重置信息框位置
+Moves the box back to the top left	将信息框移回左上角
+No graphics profile for this game	此游戏没有画面方案
+: applies from the next game launch	:下次启动游戏时生效
+Copying saves…	正在复制存档…
+{0} saves copied to Download/XenDroid-Saves/{1}	已将 {0} 个存档复制到 Download/XenDroid-Saves/{1}
+Save copy failed: {0}	复制存档失败:{0}
+BATTERY	电池
+LIMIT	瓶颈
+Cap	上限
+GPU time %.1f ms	GPU 耗时 %.1f ms
+PAUSED	已暂停
+LB / RB  change tab\nD-pad  move and adjust\nA  select    B  resume	LB / RB  切换标签\n十字键  移动和调整\nA  选择    B  继续
+NEXT LAUNCH	下次启动
+Resume from a saved state	从已保存的状态继续
+Cancel	取消
+Press Y again (or the trash icon) to delete it	再按一次 Y(或点垃圾桶图标)即可删除
+Delete	删除
+Settings for {0}	{0} 的设置
+Per-game settings	单独游戏设置
+Back	返回
+Overrides apply to all copies of this game.	这些设置会应用于此游戏的所有副本。
+Quick presets	快速预设
+Automatic	自动
+Preset applied. Restart the game to apply it.	预设已应用。重新启动游戏后生效。
+{0} settings	{0} 项设置
+  ·  1 customized	  ·  1 项已自定义
+  ·  {0} customized	  ·  {0} 项已自定义
+Open	打开
+Back to sections	返回分类
+(default)	(默认)
+Logs exported to {0}, in the Download folder	日志已导出为 {0},位于 Download 文件夹
+No logs to export	没有可导出的日志
+Exporting...	正在导出...
+Archived sessions + current session	已归档的会话 + 当前会话
+Use default driver	使用默认驱动
+Graphics driver	显卡驱动
+Video output	视频输出
+Display	显示
+Refresh rate and format	刷新率与格式
+Interface	界面
+Storage	存储
+Folders	文件夹
+Content	内容
+DLC and updates	DLC 与更新
+Processor	处理器
+CPU and JIT	CPU 与 JIT
+Memory	内存
+Keyboard and touch	键盘与触屏
+Language and region	语言与地区
+Log	日志
+Diagnostics	诊断
+General	常规
+Startup	启动
+1 modified	1 项已修改
+{0} modified	{0} 项已修改
+option	个选项
+options	个选项
+Settings	设置
+{0} options · 	{0} 个选项 · 
+Search settings	搜索设置
+Clear	清除
+No settings contain “{0}”	没有包含“{0}”的设置
+Amber names differ from the default value.	琥珀色名称表示与默认值不同。
+Library	游戏库
+Xbox covers	Xbox 封面
+Classic grid	经典网格
+Compressing…	正在压缩…
+Replaced the ISO with “{0}”.	已用“{0}”替换 ISO。
+Created “{0}”, but the ISO could not be deleted. 	已创建“{0}”,但无法删除 ISO。
+You can delete it manually.	你可以手动删除它。
+Created “{0}”. The original ISO was kept.	已创建“{0}”,并保留了原始 ISO。
+Emulator not loaded. The ISO was not modified.	模拟器未加载。ISO 未被修改。
+Couldn't open the ISO. The ISO was not modified.	无法打开 ISO。ISO 未被修改。
+The game folder is not writable. The ISO was not modified.	游戏文件夹不可写。ISO 未被修改。
+“{0}” already exists in the folder. The ISO was not modified.	文件夹中已存在“{0}”。ISO 未被修改。
+Compression failed (0x{0}). The ISO was not modified.	压缩失败(0x{0})。ISO 未被修改。
+Replacing…	正在替换…
+Couldn't write the .zar file. The ISO was not modified.	无法写入 .zar 文件。ISO 未被修改。
+The written .zar file appears incomplete. The ISO was not modified.	写入的 .zar 文件似乎不完整。ISO 未被修改。
+Compression failed: {0}. The ISO was not modified.	压缩失败:{0}。ISO 未被修改。
+That file is not a patch (.patch.toml with a title_id and [[patch]] entries).	该文件不是补丁(需要包含 title_id 和 [[patch]] 条目的 .patch.toml)。
+Patch added. Turn on what you need: it applies on the next launch.	补丁已添加。开启你需要的项目,下次启动时生效。
+Patch saved, but it is for {0} ({1}): it shows under that game.	补丁已保存,但它适用于 {0}({1}),会显示在该游戏下。
+Import	导入
+No patches included for this game.	此游戏没有内置补丁。
+Have a .patch.toml from the community? Import it here.	有社区提供的 .patch.toml?在这里导入。
+Import a patch file	导入补丁文件
+Patches apply on the next launch of this game, and only if they match the game version.	补丁在下次启动此游戏时生效,且仅在与游戏版本匹配时有效。
+by {0}	作者:{0}
+Emulator not loaded.	模拟器未加载。
+The package is damaged or unsupported.	安装包已损坏或不受支持。
+Couldn't write to the content folder.	无法写入内容文件夹。
+Not enough free space to install.	可用空间不足,无法安装。
+Installation failed (0x{0}).	安装失败(0x{0})。
+Not enough free space: about {0} needed 	可用空间不足:大约需要 {0},
+but only {0} free. Free up space and try again.	但只剩 {0}。请释放空间后重试。
+{0}%  ·  this may take a while.	{0}%  ·  可能需要一些时间。
+This may take a while.	可能需要一些时间。
+Already installed	已安装
+“{0}” is already installed. Overwrite it?	“{0}”已安装。要覆盖吗?
+Overwrite	覆盖
+Done	完成
+Couldn't complete	无法完成
+Content · {0}	内容 · {0}
+Updates	更新
+No DLC installed.	未安装 DLC。
+No title updates installed.	未安装游戏更新。
+Remove content?	移除内容?
+Remove “{0}”? This deletes its files for this game.	移除“{0}”?这会删除它在此游戏中的文件。
+Remove	移除
+Couldn't read installed content.	无法读取已安装的内容。
+Preparing…	正在准备…
+Removing…	正在移除…
+Removed “{0}”.	已移除“{0}”。
+Couldn't open the package file.	无法打开安装包文件。
+Unrecognized content package (CON/LIVE/PIRS required).	无法识别的内容包(需要 CON/LIVE/PIRS)。
+This package has content type 0x{0}. 	此安装包的内容类型为 0x{0}。
+Only DLC or Title Update packages can be installed.	只能安装 DLC 或游戏更新包。
+Installing…	正在安装…
+Installed “{0}”. It will be available the next time the game starts.	已安装“{0}”。下次启动游戏时可用。
+Invalid package name.	安装包名称无效。
+Already removed.	已经移除。
+Couldn't delete files.	无法删除文件。
+Deletion failed (0x{0}).	删除失败(0x{0})。
+Installed {0} of {1}. 	已安装 {0} / {1}。
+Installed {0} package(s). Start the game again to use them.	已安装 {0} 个安装包。重新启动游戏即可使用。
+Couldn't re-read the package.	无法重新读取安装包。
+“{0}” is already in the games folder. Pull down to refresh the library.	“{0}”已在游戏文件夹中。下拉可刷新游戏库。
+Installing {0} of {1}…	正在安装 {0} / {1}…
+Installed {0} package(s) from the disc. Launch the game disc to use them.	已从光盘安装 {0} 个安装包。启动游戏光盘即可使用。
+Installed {0}. It will apply on the console's next launch.	已安装{0}。下次启动时生效。
+Copying to library…	正在复制到游戏库…
+Added “{0}” to the library. Pull down to refresh if you don't see it.	已将“{0}”添加到游戏库。如果没有看到,请下拉刷新。
+Couldn't copy the game into the library.	无法将游戏复制到游戏库。
+Set the games folder first (library menu → Games folder), then install the game there.	请先设置游戏文件夹(游戏库菜单 → 游戏文件夹),然后再安装游戏。
+Up	上一级
+Use this folder	使用此文件夹
+1 game in this folder	此文件夹中有 1 个游戏
+{0} games in this folder	此文件夹中有 {0} 个游戏
+Android does not allow reading this folder. Move the games to another one.	Android 不允许读取此文件夹。请将游戏移到其他文件夹。
+No subfolders here. Use "Use this folder" to choose this folder.	这里没有子文件夹。点“使用此文件夹”即可选择它。
+Nothing here. Go up and choose another folder.	这里没有内容。请返回上一级并选择其他文件夹。
+Internal storage	内部存储
+Search games	搜索游戏
+{0} games · checking…	{0} 个游戏 · 正在检查…
+{0} games	{0} 个游戏
+Xbox covers view	Xbox 封面视图
+Close search	关闭搜索
+Search	搜索
+More	更多
+Classic grid view	经典网格视图
+Games folder	游戏文件夹
+Install content	安装内容
+Profiles	玩家档案
+Key mapping	按键映射
+Open user data	打开用户数据
+Support the project ❤	支持本项目 ❤
+About	关于
+Check for updates	检查更新
+Choose the games folder	选择游戏文件夹
+Allow access to files	允许访问文件
+No games folder	没有游戏文件夹
+Choosing a games folder needs Android 11 or newer.	选择游戏文件夹需要 Android 11 或更高版本。
+Folder access lost	已失去文件夹访问权限
+Retry	重试
+No games in this folder	此文件夹中没有游戏
+Choose another	选择其他文件夹
+Sort: recently launched	排序:最近启动
+Sort: name	排序:名称
+Games	游戏
+Saves	存档
+Open saves	打开存档
+Open settings	打开设置
+Disc content	光盘内容
+This disc contains {0} packages the game needs. 	此光盘包含游戏所需的 {0} 个安装包。
+You can install them now or try to launch without installing them.	你可以现在安装,也可以尝试不安装直接启动。
+Install	安装
+Launch without installing	不安装直接启动
+Updates and DLC found	发现更新和 DLC
+Your games folder has a package for this game that is not installed yet:	你的游戏文件夹中有此游戏的一个尚未安装的安装包:
+Your games folder has {0} packages for this game that are not installed yet:	你的游戏文件夹中有此游戏的 {0} 个尚未安装的安装包:
+Install now? Then start the game again to use it.	现在安装吗?之后重新启动游戏即可使用。
+Install them now? Then start the game again to use them.	现在全部安装吗?之后重新启动游戏即可使用。
+Reading Title ID…	正在读取 Title ID…
+Disc {0} of {1}	光盘 {0} / {1}
+Game settings	游戏设置
+Game patches	游戏补丁
+Manage content	管理内容
+Compress to .zar	压缩为 .zar
+Create shortcut	创建快捷方式
+Compress to .zar?	压缩为 .zar?
+The disc is compressed into a smaller .zar. The original .iso is not touched 	光盘将被压缩为更小的 .zar。在 .zar 创建并验证完成之前,原始 .iso 不会被改动,
+until the .zar is created and verified, and you are asked before it is 	删除之前也会先询问你。
+deleted. The game stays in the library.	游戏会保留在游戏库中。
+Compress	压缩
+Delete the original .iso?	删除原始 .iso?
+“{0}” has been created and verified. Deleting “{1}” 	“{0}”已创建并验证。删除“{1}”
+frees {0}.	可释放 {0}。
+Delete .iso	删除 .iso
+Keep it	保留
+Failed	失败
+Game options	游戏选项
+Launch	启动
+CONTINUE PLAYING	继续游戏
+No game contains “{0}”	没有包含“{0}”的游戏
+Exit	退出
+Device not supported	设备不受支持
+This device has no Vulkan GPU: the emulator cannot run.	此设备没有支持 Vulkan 的 GPU:模拟器无法运行。
+Checking the library…	正在检查游戏库…
+Could not load the library	无法加载游戏库
+Preparing the emulator…	正在准备模拟器…
+Checking the player profile…	正在检查玩家档案…
+Searching for games…	正在搜索游戏…
+Could not read the Title ID of this game	无法读取此游戏的 Title ID
+Could not read the Title ID	无法读取 Title ID
+Disc {0}	光盘 {0}
+Continue	继续
+Play	开始游戏
+{0} of {1}	{0} / {1}
+Select	选择
+  •  Disc {0} of {1}	  •  光盘 {0} / {1}
+  •  Last launched	  •  最近启动
+Options	选项
+Channels	频道
+Xendroid — Xbox 360 emulation on Android.	Xendroid — Android 上的 Xbox 360 模拟器。
+Device information not available (emulator not loaded yet).	无法获取设备信息(模拟器尚未加载)。
+Version {0}	版本 {0}
+Credits	致谢
+Device	设备
+Support the project	支持本项目
+The app is free. If it runs your games, a small donation helps the work go on.	本应用完全免费。如果它能运行你的游戏,一点小小的捐赠能帮助项目继续下去。
+Donate on Ko-fi	在 Ko-fi 上捐赠
+Open source licenses	开源许可证
+Licenses	许可证
+Saves for {0}	{0} 的存档
+No saves	没有存档
+Exported to {0}	已导出到 {0}
+Delete save?	删除存档?
+Delete “{0}”? This can't be undone.	删除“{0}”?此操作无法撤销。
+Couldn't delete “{0}”.	无法删除“{0}”。
+Export	导出
+Couldn't read profiles.	无法读取玩家档案。
+Enter a valid gamertag (1-15 characters).	请输入有效的玩家代号(1-15 个字符)。
+Creating profile…	正在创建玩家档案…
+Created “{0}”.	已创建“{0}”。
+Couldn't create profile.	无法创建玩家档案。
+Saving…	正在保存…
+Saved “{0}”.	已保存“{0}”。
+Active profile set. It will apply on the next game launch.	已设为当前玩家档案。下次启动游戏时生效。
+Profile removed.	玩家档案已移除。
+Couldn't remove profile.	无法移除玩家档案。
+This profile no longer exists.	此玩家档案已不存在。
+Couldn't write profile files.	无法写入玩家档案文件。
+Save failed (0x{0}).	保存失败(0x{0})。
+No profiles. Tap + to create one.	没有玩家档案。点 + 创建一个。
+Delete profile?	删除玩家档案?
+Delete “{0}”? This permanently removes its files.	删除“{0}”?这会永久移除它的文件。
+Active	当前
+Edit	编辑
+Create profile	创建玩家档案
+Edit profile	编辑玩家档案
+1-15 letters or digits; must start with a letter.	1-15 个字母或数字,必须以字母开头。
+Language	语言
+Region	地区
+Create	创建
+Save	保存
+Insert disc {0}	请插入光盘 {0}
+Insert disc	插入光盘
+No disc for this title found in the games folder.	在游戏文件夹中找不到此游戏的光盘。
+Reset	重置
+Press a key for {0}	请为 {0} 按一个键
+Waiting for a controller or keyboard key…	正在等待手柄或键盘按键…
+(unassigned)	(未分配)
+No file manager available	没有可用的文件管理器
+Maximum FPS	最高 FPS
+Balanced	均衡
+Good trade-off	折中的选择
+Quality	画质
+Compatibility rendering	兼容渲染
+Custom Vulkan driver	自定义 Vulkan 驱动
+Force maximum GPU clocks (adrenotools)	强制 GPU 最高频率(adrenotools)
+GPU load: variable-rate shading (from next launch)	GPU 负载:可变速率着色(下次启动生效)
+Heat: coarser shading when the phone heats up	发热:手机变热时使用更粗的着色
+GPU load: shading rate of 3D draws	GPU 负载:3D 绘制的着色率
+Full	完整
+2x1 (lighter)	2x1(较轻)
+1x2 (lighter)	1x2(较轻)
+2x2 (lightest)	2x2(最轻)
+GPU load: coarse shading also on cut-out draws	GPU 负载:镂空绘制也使用粗着色
+GPU load: single-sample MSAA targets (from next launch)	GPU 负载:单采样 MSAA 目标(下次启动生效)
+GPU load: antialiasing inside each pass (from next launch)	GPU 负载:在每个渲染通道内抗锯齿(下次启动生效)
+GPU load: skip load/store of unused targets	GPU 负载:跳过未使用目标的加载/存储
+16:9 aspect ratio	16:9 宽高比
+Video standard	视频制式
+Display mode reported to the game	报告给游戏的显示模式
+Use 50 Hz mode	使用 50 Hz 模式
+AV cable	AV 线缆
+Unused	未使用
+Interlaced	隔行扫描
+Enable 3D mode	启用 3D 模式
+Show achievement notifications	显示成就通知
+Storage selection dialog	存储设备选择对话框
+Headless mode	无界面模式
+Android keyboard for text input in games	游戏内文字输入使用 Android 键盘
+Android window for game messages	游戏消息使用 Android 窗口
+Game scheduler (cooperative fibers)	游戏调度器(协作式纤程)
+Ignore thread affinities	忽略线程亲和性
+Ignore thread priorities	忽略线程优先级
+Allow incompatible title updates	允许不兼容的游戏更新
+Apply title update	应用游戏更新
+Network	网络
+Show on-screen controller	显示屏幕手柄
+None	无
+User language	用户语言
+User country	用户国家/地区
+Picture format	画面比例
+Full screen (automatic)	全屏(自动)
+Original, with black bars	原始比例,带黑边
+Zoom (crops top and bottom)	放大(裁切上下)
+Stretch to fill	拉伸填满
+Letterbox on present	显示时保留黑边
+Scaling and sharpening	缩放与锐化
+Bilinear	双线性
+Extreme FXAA	极致 FXAA
+Show debug overlay	显示调试信息
+Frame generation (60 fps)	帧生成(60 fps)
+On	开启
+Frame rate limit	帧率限制
+Unlimited	不限
+Limit game display refresh (VSync)	限制游戏显示刷新(垂直同步)
+Heat: sleep, don't spin, at the frame limit	发热:到达帧率上限时休眠而非空转
+Heat: steady 30 FPS when 60 can't be held	发热:无法保持 60 FPS 时稳定在 30 FPS
+Heat: pause for waiting game threads (µs, 0 = off)	发热:等待中的游戏线程停顿(µs,0 = 关闭)
+Heat: pause for polling game threads (µs, 0 = off)	发热:轮询中的游戏线程停顿(µs,0 = 关闭)
+Heat: detect tight polling loops (µs, 0 = off)	发热:检测紧密轮询循环(µs,0 = 关闭)
+Heat: adjust pauses to each frame's free time	发热:根据每帧空闲时间调整停顿
+Heat: light threads on low-power cores (0 = off)	发热:轻量线程放到低功耗核心(0 = 关闭)
+Heat: pause for threads spinning in place (max µs, 0 = off)	发热:原地空转线程的停顿(最大 µs,0 = 关闭)
+Save states (from next launch)	即时存档(下次启动生效)
+Save shaders	保存着色器
+Native 2x MSAA	原生 2x MSAA
+Render target path	渲染目标路径
+Accuracy	精确
+Resolution scale, width (real)	分辨率倍数,宽度(实际)
+Resolution scale, height (real)	分辨率倍数,高度(实际)
+Anisotropic filtering	各向异性过滤
+Game default	游戏默认
+GPU load: anisotropic filtering cap	GPU 负载:各向异性过滤上限
+No limit	不限制
+Log level	日志级别
+Error	错误
+Warning	警告
+Write log to disk	将日志写入磁盘
+Archived log sessions to keep	保留的归档日志会话数
+Export session logs to Downloads	将会话日志导出到 Download
+License mask	许可证掩码
+Full version	完整版
+Time multiplier	时间倍率
+Allow plugins	允许插件
+Apply patches	应用补丁
+Mute	静音
+Audio buffer depth	音频缓冲深度
+XMA decoder	XMA 解码器
+New	新
+Old	旧
+Fake	虚拟
+Game update	游戏更新
+Profile	玩家档案
+Arcade game	街机游戏
+Save data	存档数据
+Publisher content	发行商内容
+No game running	没有正在运行的游戏
+No response from the core	核心没有响应
+The installed core doesn't support save states	已安装的核心不支持即时存档
+✎  Editing tools	✎  编辑工具
+Landscape	横屏
+Portrait	竖屏
+Snap	对齐
+Hide / Show	隐藏 / 显示
+Hide	隐藏
+Options ▴	选项 ▴
+Options ▾	选项 ▾
+Collapse ▾	收起 ▾
+Size	大小
+Tap a control to select it. Drag to move it, pinch or use the slider to resize it. 	点按键即可选中。拖动可移动,双指捏合或用滑块可调整大小。
+Hidden controls stay visible here, faded.	隐藏的按键在这里仍会以半透明显示。
+Save and exit	保存并退出
+General settings (apply to every control, not just the selected one):	通用设置(应用于所有按键,不仅是选中的按键):
+Enabled	启用
+Opacity: {0}%	不透明度:{0}%
+Auto-hide: {0}s (0 = off)	自动隐藏:{0} 秒(0 = 关闭)
+Haptic feedback	触感反馈
+Mobile left stick	左摇杆可移动
+Slide across A/B/X/Y	在 A/B/X/Y 间滑动
+Mobile right stick (camera)	右摇杆可移动(视角)
+Aim by dragging while holding RT	按住 RT 时拖动瞄准
+LT stays pressed after a tap (tap again to release)	点一下 LT 后保持按住(再点一下松开)
+Look sensitivity (right stick): {0}%	视角灵敏度(右摇杆):{0}%
+Move sensitivity (left stick): {0}%	移动灵敏度(左摇杆):{0}%
+Stick response boost: {0}% 	摇杆响应增强:{0}% 
+(skips the game's dead zone; 0 = off)	(跳过游戏的死区;0 = 关闭)
+Update available	有可用更新
+A new update is available for XenDroid.	XenDroid 有新版本可用。
+Version: {0}	版本:{0}
+What's new:	更新内容:
+No change description available.	没有更新说明。
+Do you want to download it now?	现在下载吗?
+Yes	是
+No update available	没有可用更新
+You have the latest version: {0}	你已是最新版本:{0}
+All the FPS the game can give, up to 60	游戏能跑多少 FPS 就显示多少，最高 60
+Hi! Want to support the project?	你好!想支持这个项目吗?
+XenDroid Mali is free. Donations help buy new devices, run more tests and make your games work better.	XenDroid Mali 完全免费。捐赠将用于购买新设备、进行更多测试,让你的游戏运行得更好。
+$2, $5, $10, $20: whatever you like, it really helps. Thank you!	2、5、10、20 美元:多少都可以,真的很有帮助。谢谢!
+Not now	以后再说
+Could not check for updates. Check the connection.	无法检查更新。请检查网络连接。
+Updates are free. A donation helps make the next ones.	更新完全免费。捐赠有助于制作后续版本。
+XenDroid Mali is free. If you like it, a donation keeps it going.	XenDroid Mali 完全免费。如果你喜欢，捐赠能让它继续发展。
+Enjoying it? Support the project: ko-fi.com/degroucho	喜欢吗？支持本项目：ko-fi.com/degroucho
+The button is in the library, on the heart	按钮在游戏库中，点击爱心图标
+Otherwise you will be asked again tomorrow.	否则明天会再次询问。
+Starting the game…	正在启动游戏…

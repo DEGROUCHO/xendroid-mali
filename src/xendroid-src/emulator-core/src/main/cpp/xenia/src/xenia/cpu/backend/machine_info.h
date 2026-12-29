@@ -19,6 +19,8 @@ namespace backend {
 struct MachineInfo {
   bool supports_extended_load_store;
   bool supports_word_rotate_mask = false;
+  // LOAD and STORE take a vector at any address.
+  bool supports_unaligned_vectors = false;
 
   struct RegisterSet {
     enum Types {

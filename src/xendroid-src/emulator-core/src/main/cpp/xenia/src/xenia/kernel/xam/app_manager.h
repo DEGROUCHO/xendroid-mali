@@ -30,10 +30,19 @@ namespace xam {
 
 class App {
  public:
+  // What a request leaves in its XOVERLAPPED.
+  struct Completion {
+    uint32_t result;
+    uint32_t extended_error;
+    uint32_t length;
+  };
+
   uint32_t app_id() const { return app_id_; }
 
   virtual X_HRESULT DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                         uint32_t buffer_length) = 0;
+  // Each app completes its own requests.
+  virtual Completion CompleteRequest(X_HRESULT result) const;
 
   virtual ~App() = default;
 
@@ -53,8 +62,11 @@ class AppManager {
 
   X_HRESULT DispatchMessageSync(uint32_t app_id, uint32_t message,
                                 uint32_t buffer_ptr, uint32_t buffer_length);
+  // With an overlapped the message runs later on a copy of the buffer and this
+  // returns X_ERROR_IO_PENDING.
   X_HRESULT DispatchMessageAsync(uint32_t app_id, uint32_t message,
-                                 uint32_t buffer_ptr, uint32_t buffer_length);
+                                 uint32_t buffer_ptr, uint32_t buffer_length,
+                                 uint32_t overlapped_ptr = 0);
 
  private:
   std::vector<std::unique_ptr<App>> apps_;

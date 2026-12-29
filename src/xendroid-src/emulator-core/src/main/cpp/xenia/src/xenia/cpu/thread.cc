@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include "xenia/base/platform.h"
 #include "xenia/cpu/thread.h"
 #include "xenia/cpu/thread_state.h"
 
@@ -18,9 +19,9 @@ thread_local Thread* Thread::current_thread_ = nullptr;
 Thread::Thread() {}
 Thread::~Thread() {}
 
-bool Thread::IsInThread() { return current_thread_ != nullptr; }
+XE_FIBER_TLS_ACCESS bool Thread::IsInThread() { return current_thread_ != nullptr; }
 
-Thread* Thread::GetCurrentThread() { return current_thread_; }
+XE_FIBER_TLS_ACCESS Thread* Thread::GetCurrentThread() { return current_thread_; }
 uint32_t Thread::GetCurrentThreadId() {
   return Thread::GetCurrentThread()->thread_state()->thread_id();
 }

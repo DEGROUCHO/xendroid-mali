@@ -53,11 +53,13 @@
 #include "xenia/gpu/vulkan/vulkan_shared_memory.h"
 #include "xenia/gpu/vulkan/vulkan_zpd_query_pool.h"
 #include "xenia/gpu/xenos.h"
+#include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/ui/vulkan/vulkan_presenter.h"
 #include "xenia/ui/vulkan/vulkan_util.h"
 
+DECLARE_bool(readback_resolve_uma_nonblocking);
 DECLARE_bool(clear_memory_page_state);
 DECLARE_bool(vulkan_texture_from_render_target);
 DECLARE_bool(log_texture_clobber);
@@ -222,6 +224,14 @@ DEFINE_int32(
     "GPU");
 UPDATE_from_int32(vulkan_mid_frame_submission_draws, 2026, 7, 24, 12, 0);
 UPDATE_from_int32(vulkan_mid_frame_submission_draws, 2026, 10, 5, 12, 1300);
+
+DEFINE_int32(
+    vulkan_starved_submission_draws, 0,
+    "If greater than 0, submit what is recorded once it holds this many draws "
+    "and the host GPU is about to run out of queued work. Only done between "
+    "render passes, so no pass is split, and at most 4 times per frame. 0 "
+    "disables it.",
+    "GPU");
 
 DEFINE_bool(
     vulkan_republish_draw_inputs, true,
@@ -561,7 +571,7 @@ DEFINE_bool(
     "just published: Halo Reach 60 of 90 per second.",
     "Vulkan");
 DEFINE_bool(
-    vulkan_pass_head_overlap, false,
+    vulkan_pass_head_overlap, true,
     "Pass heads (uploads and texture loads recorded before a render pass) and "
     "the submission's hoisted uploads wait only for the stages that can touch "
     "the shared memory and the scratch buffer - vertex input, guest vertex "
@@ -570,9 +580,9 @@ DEFINE_bool(
     "command. The next pass's uploads and geometry then overlap the previous "
     "pass's fragment work: on Mali (q587 counters) binning, fragment and "
     "compute ran strictly one after another (their active cycles summed to "
-    "the GPU active cycles). Off by default: q619 flashed whole black frames "
-    "in GTA IV while walking (27/10), with adaptive_shading_rate.",
+    "the GPU active cycles).",
     "Vulkan");
+UPDATE_from_bool(vulkan_pass_head_overlap, 2026, 12, 29, 5, false);
 DEFINE_bool(vulkan_pass_head_shmem_uploads, true,
             "Record shared memory uploads requested inside a render pass, for "
             "pages no command of that pass has used yet, into a slot executed "
@@ -652,6 +662,35 @@ DEFINE_bool(
     "May improve or worsen performance depending on driver. Requires Vulkan "
     "1.3 or VK_KHR_dynamic_rendering extension support.",
     "Vulkan");
+
+#if defined(XE_PGO_GENERATE)
+// Instrumented build (pgo/generate): the profile of the gameplay only.
+DEFINE_path(pgo_profile_path, "", "Where the profile is written.", "GPU");
+DEFINE_double(pgo_profile_min_draws, 800.0,
+              "Draws per frame from which it's gameplay.", "GPU");
+extern "C" {
+void __llvm_profile_set_filename(const char* name);
+void __llvm_profile_reset_counters(void);
+int __llvm_profile_write_file(void);
+}
+static void WriteGameplayProfile(double draws_per_frame) {
+  static uint32_t seconds = 0;
+  if (cvars::pgo_profile_path.empty() ||
+      draws_per_frame < cvars::pgo_profile_min_draws) {
+    return;
+  }
+  if (!seconds++) {
+    static const std::string path = xe::path_to_utf8(cvars::pgo_profile_path);
+    __llvm_profile_set_filename(path.c_str());
+    __llvm_profile_reset_counters();
+    return;
+  }
+  if (seconds % 10 == 0) {
+    const int result = __llvm_profile_write_file();
+    XELOGI("PgoProfile: written at {} s, result {}", seconds, result);
+  }
+}
+#endif
 
 namespace xe {
 namespace gpu {
@@ -822,6 +861,7 @@ void VulkanCommandProcessor::InitializeShaderStorage(
     std::function<void()> completion_callback) {
   CommandProcessor::InitializeShaderStorage(cache_root, title_id, blocking,
                                             nullptr);
+  render_target_cache_->InitializePipelineStorage(cache_root);
   pipeline_cache_->InitializeShaderStorage(cache_root, title_id, blocking,
                                            std::move(completion_callback));
 }
@@ -882,6 +922,10 @@ void VulkanCommandProcessor::RestoreEdramSnapshot(const void* snapshot) {}
 
 bool VulkanCommandProcessor::HasMemoryProviders() const {
   return shared_memory_ && shared_memory_->has_depth_surface_records();
+}
+
+bool VulkanCommandProcessor::AreMemoryRequestsAwaiting() const {
+  return shared_memory_ && shared_memory_->AreDepthRequestsAwaiting();
 }
 
 void VulkanCommandProcessor::ServiceMemoryRequests() {
@@ -3346,6 +3390,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     vertex_shader_hotness_.clear();
     vertex_shader_hotness_frames_ = 0;
   }
+  kernel::ProbeCpuClock();
   if (cvars::thermal_governor) {
     ThermalGovernorPoll();
   } else {
@@ -3364,7 +3409,12 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   xe::cpu::backend::frame_draw_count.store(frame_draws_for_pacing_,
                                            std::memory_order_relaxed);
   frame_draws_for_pacing_ = 0;
+  starved_submissions_in_frame_ = 0;
   if (cvars::log_guest_fps) {
+    // The line below has the GPU time even with the on-screen counter off.
+    if (!gpu_timing_enabled.load(std::memory_order_relaxed)) {
+      SetGpuTimingEnabled(true);
+    }
     ++guest_fps_frames_;
     const uint64_t now = FrameStatsNow();
     if (!guest_fps_last_ns_) {
@@ -3372,11 +3422,23 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
       guest_fps_frames_ = 0;
       guest_fps_draws_ = 0;
     } else if (now - guest_fps_last_ns_ >= 1000000000ull) {
+#if defined(XE_PGO_GENERATE)
+      WriteGameplayProfile(guest_fps_frames_
+                               ? double(guest_fps_draws_) / guest_fps_frames_
+                               : 0.0);
+#endif
       XELOGI("GuestFps: {:.2f} fps, {:.0f} draws/frame, gpu {:.1f} ms",
              double(guest_fps_frames_) * 1e9 / double(now - guest_fps_last_ns_),
              guest_fps_frames_ ? double(guest_fps_draws_) / guest_fps_frames_
                                : 0.0,
              GetGpuFrameTimeMs());
+      if (cvars::vulkan_starved_submission_draws > 0) {
+        XELOGI("StarvedSubmissions: {:.2f}/frame",
+               guest_fps_frames_
+                   ? double(guest_fps_starved_submissions_) / guest_fps_frames_
+                   : 0.0);
+      }
+      guest_fps_starved_submissions_ = 0;
       // Compute dispatches per frame by site: dispatches/thousand groups.
       static const char* const kSiteNames[] = {
           "other", "swap",  "memexport", "copy",     "resolve_direct",
@@ -3451,6 +3513,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           "delta avg={:.2f} | gpu exec avg={:.1f}ms max={:.1f}ms "
           "gap avg={:.1f}ms | resolve_ms={:.2f} avg={:.3f} max={:.2f} "
           "dropped={} | draws={:.0f} rp_begins={:.0f} splits={:.1f} "
+          "starved={:.1f} "
           "verts={:.0f}",
           s.frames, s.awaits / f, s.await_ns / f / 1e6, s.submissions / f,
           s.resolves / f, s.memexport_awaits / f, s.readback_awaits / f,
@@ -3475,6 +3538,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
               : 0.0,
           s.resolve_gpu_max_ns / 1e6, s.resolve_ts_dropped, s.draws / f,
           s.render_pass_begins / f, s.primary_buffer_splits / f,
+          s.starved_submissions / f,
           s.vertices / f);
       {
         // What the draws cost in recorded commands (the GPU front end executes
@@ -3559,10 +3623,10 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         XELOGI(
             "VkUmaProvider: per frame published={:.2f} reused={:.2f} "
             "refused={:.2f} cpu_copies={:.2f} cpu_waits={:.2f} "
-            "copied_kb={:.1f} direct={:.2f}",
+            "copied_kb={:.1f} direct={:.2f} polls={:.1f}",
             u.published / f, u.reused / f, u.refused / f, u.cpu_copies / f,
             u.cpu_waits / f, u.copied_bytes / f / 1024.0,
-            s.rb_uma_direct / f);
+            s.rb_uma_direct / f, u.nonblocking_polls / f);
       }
       for (uint32_t format = 0; format < 64; ++format) {
         const auto& r = s.resolve_texture[format];
@@ -4413,6 +4477,35 @@ void VulkanCommandProcessor::OnPrimaryBufferEnd() {
     ++vk_frame_sync_stats_.primary_buffer_splits;
     EndSubmission(false);
   }
+}
+
+void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
+  constexpr uint32_t kMaxPerFrame = 4;
+  // One earlier submission may still be queued, so the GPU has work while this
+  // one is encoded.
+  constexpr uint64_t kMaxQueuedSubmissions = 1;
+  // An open render pass (including one kept open for a deferred resolve) must
+  // not be split: the tiles would be stored and loaded again.
+  if (!submission_open_ || in_render_pass_ || scratch_buffer_used_ ||
+      starved_submissions_in_frame_ >= kMaxPerFrame ||
+      !CanEndSubmissionImmediately()) {
+    return;
+  }
+  if (GetCompletedSubmission() + kMaxQueuedSubmissions + 1 <
+      GetCurrentSubmission()) {
+    PollCompletedSubmission();
+    if (GetCompletedSubmission() + kMaxQueuedSubmissions + 1 <
+        GetCurrentSubmission()) {
+      return;
+    }
+  }
+  if (!submission_open_) {
+    return;
+  }
+  ++starved_submissions_in_frame_;
+  ++vk_frame_sync_stats_.starved_submissions;
+  ++guest_fps_starved_submissions_;
+  EndSubmission(false);
 }
 
 bool VulkanCommandProcessor::PushBufferMemoryBarrier(
@@ -6225,6 +6318,16 @@ void VulkanCommandProcessor::BindExternalGraphicsPipeline(
   deferred_command_buffer_->CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS,
                                              pipeline);
   current_external_graphics_pipeline_ = pipeline;
+  if (GetVulkanDevice()->properties().maliLosesDynamicState) {
+    // Transfers set the viewport and the scissor before the bind and share them
+    // between pipelines: give them again to the new one.
+    if (!dynamic_viewport_update_needed_) {
+      deferred_command_buffer_->CmdVkSetViewport(0, 1, &dynamic_viewport_);
+    }
+    if (!dynamic_scissor_update_needed_) {
+      deferred_command_buffer_->CmdVkSetScissor(0, 1, &dynamic_scissor_);
+    }
+  }
   current_guest_graphics_pipeline_ = nullptr;
   current_guest_graphics_pipeline_handle_ = VK_NULL_HANDLE;
   current_guest_graphics_pipeline_layout_ = VK_NULL_HANDLE;
@@ -6251,6 +6354,7 @@ VkPipeline VulkanCommandProcessor::GetMemExportComputePipeline(
   if (it != memexport_compute_pipelines_.end()) {
     return it->second;
   }
+  const uint64_t creation_start_ms = xe::Clock::QueryHostUptimeMillis();
   VkPipeline pipeline = VK_NULL_HANDLE;
   if (pipeline_cache_->EnsureShadersTranslated(translation, nullptr)) {
     VkShaderModule shader_module = translation->GetOrCreateShaderModule();
@@ -6264,17 +6368,16 @@ VkPipeline VulkanCommandProcessor::GetMemExportComputePipeline(
       pipeline_create_info.stage.module = shader_module;
       pipeline_create_info.stage.pName = "main";
       pipeline_create_info.layout = pipeline_layout;
-      const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
-      if (vulkan_device->functions().vkCreateComputePipelines(
-              vulkan_device->device(), VK_NULL_HANDLE, 1, &pipeline_create_info,
-              nullptr, &pipeline) != VK_SUCCESS) {
-        pipeline = VK_NULL_HANDLE;
-      }
+      // Through the stored pipeline cache: these shaders can be huge (seconds
+      // of driver compilation), and this runs on the GPU command thread.
+      pipeline = pipeline_cache_->CreateCachedComputePipeline(
+          pipeline_create_info);
     }
   }
-  XELOGI("Memexport compute: VS {:016X} modification {:016X} -> {}",
+  XELOGI("Memexport compute: VS {:016X} modification {:016X} -> {} in {} ms",
          vertex_shader.ucode_data_hash(), modification.value,
-         pipeline != VK_NULL_HANDLE ? "created" : "FAILED");
+         pipeline != VK_NULL_HANDLE ? "created" : "FAILED",
+         xe::Clock::QueryHostUptimeMillis() - creation_start_ms);
   memexport_compute_pipelines_.emplace(key, pipeline);
   return pipeline;
 }
@@ -6588,7 +6691,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                        uint32_t index_count,
                                        IndexBufferInfo* index_buffer_info,
                                        bool major_mode_explicit) {
-  if (!cvars::gpu_untile_predicated_tiling) {
+  if (!cvars::gpu_untile_predicated_tiling || untile_unsupported_) {
+    if (untile_last_signature_) {
+      untile_last_signature_ = 0;
+      register_file_->draw_dirty |= RegisterFile::kAllDraw;
+    }
     return IssueDrawImpl(prim_type, index_count, index_buffer_info,
                          major_mode_explicit);
   }
@@ -7178,8 +7285,10 @@ static bool XdDrawFail(int line) {
   }
   return false;
 }
-bool VulkanCommandProcessor::UpdateVertexInputRanges(const VulkanShader& shader) {
+bool VulkanCommandProcessor::UpdateVertexInputRanges(
+    const VulkanShader& shader, const VulkanShader* pixel_shader) {
   if (vertex_input_shader_ == &shader &&
+      vertex_input_pixel_shader_ == pixel_shader &&
       vertex_input_fetch_generation_ == register_file_->fetch_generation)
     return true;
   vertex_input_shader_ = nullptr;
@@ -7188,6 +7297,10 @@ bool VulkanCommandProcessor::UpdateVertexInputRanges(const VulkanShader& shader)
   const auto& map = shader.constant_register_map();
   for (uint32_t i = 0; i < 3; ++i) {
     uint32_t remaining = map.vertex_fetch_bitmap[i], j;
+    // Pixel shaders can fetch vertices too, their buffers must be resident.
+    if (pixel_shader) {
+      remaining |= pixel_shader->constant_register_map().vertex_fetch_bitmap[i];
+    }
     while (xe::bit_scan_forward(remaining, &j)) {
       remaining = xe::clear_lowest_bit(remaining);
       const uint32_t vfetch_index = i * 32 + j;
@@ -7254,6 +7367,7 @@ bool VulkanCommandProcessor::UpdateVertexInputRanges(const VulkanShader& shader)
     }
   }
   vertex_input_shader_ = &shader;
+  vertex_input_pixel_shader_ = pixel_shader;
   vertex_input_fetch_generation_ = register_file_->fetch_generation;
   return true;
 }
@@ -7443,6 +7557,22 @@ void VulkanCommandProcessor::BindDrawPipeline(
     current_guest_graphics_pipeline_ = &pipeline->pipeline;
     current_guest_graphics_pipeline_handle_ = current_pipeline;
     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
+    if (GetVulkanDevice()->properties().maliLosesDynamicState) {
+      // Extended dynamic state is off on these drivers, only the core states
+      // are dynamic.
+      draw_dynamic_state_dirty_ = true;
+      dynamic_viewport_update_needed_ = true;
+      dynamic_scissor_update_needed_ = true;
+      dynamic_depth_bias_update_needed_ = true;
+      dynamic_blend_constants_update_needed_ = true;
+      dynamic_stencil_compare_mask_front_update_needed_ = true;
+      dynamic_stencil_compare_mask_back_update_needed_ = true;
+      dynamic_stencil_write_mask_front_update_needed_ = true;
+      dynamic_stencil_write_mask_back_update_needed_ = true;
+      dynamic_stencil_reference_front_update_needed_ = true;
+      dynamic_stencil_reference_back_update_needed_ = true;
+      dynamic_fragment_shading_rate_update_needed_ = true;
+    }
   }
   auto pipeline_layout = static_cast<const PipelineLayout*>(
       pipeline->pipeline_layout.load(std::memory_order_acquire));
@@ -7518,6 +7648,23 @@ template <bool census>
 bool VulkanCommandProcessor::IssueDrawImpl(
     xenos::PrimitiveType prim_type, uint32_t index_count,
     IndexBufferInfo* index_buffer_info, bool major_mode_explicit) {
+  redo_draw_ = false;
+  bool result = IssueDrawOnce<census>(prim_type, index_count, index_buffer_info,
+                                      major_mode_explicit);
+  if (redo_draw_) {
+    // The shaders and the pipeline exist now.
+    register_file_->draw_dirty |= RegisterFile::kAllDraw;
+    result = IssueDrawOnce<census>(prim_type, index_count, index_buffer_info,
+                                   major_mode_explicit);
+    redo_draw_ = false;
+  }
+  return result;
+}
+
+template <bool census>
+bool VulkanCommandProcessor::IssueDrawOnce(
+    xenos::PrimitiveType prim_type, uint32_t index_count,
+    IndexBufferInfo* index_buffer_info, bool major_mode_explicit) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -7538,6 +7685,9 @@ bool VulkanCommandProcessor::IssueDrawImpl(
   if (edram_mode == xenos::EdramMode::kCopy) {
     // Special copy handling.
     return IssueCopy();
+  }
+  if (draws_since_submission_ >= draw_config_.starved_submission_draws) {
+    EndSubmissionIfGpuStarved();
   }
   if (!BeginSubmission(true)) return XdDrawFail(__LINE__);
   const uint64_t depth_materialization_epoch = depth_materialization_epoch_;
@@ -7707,7 +7857,13 @@ bool VulkanCommandProcessor::IssueDrawImpl(
     }
   }
   if (memexport_used_vertex) {
-    draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
+    // As in the primitive processor.
+    const bool memexport_tessellation =
+        major_mode_explicit &&
+        regs.Get<reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
+            xenos::VGTOutputPath::kTessellationEnable;
+    draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_,
+                                  !memexport_tessellation);
   }
   // Without vertex pipeline stores, the export is done by the vertex shader
   // translated to a compute shader, dispatched with one invocation per guest
@@ -7718,7 +7874,7 @@ bool VulkanCommandProcessor::IssueDrawImpl(
       !device_properties.vertexPipelineStoresAndAtomics &&
       index_buffer_info == nullptr && index_count != 0;
   if (memexport_vs_compute) {
-    draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
+    draw_util::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_, true);
   } else if (draw_config_.vulkan_memexport_vs_compute &&
              !memexport_used_vertex &&
              vertex_shader->memexport_eM_written() != 0 &&
@@ -8359,6 +8515,16 @@ bool VulkanCommandProcessor::IssueDrawImpl(
              full_overwrite_drops);
     }
   }
+  if (drop_until_ready && !redo_draw_ &&
+      draw_config_.vulkan_async_wait_unredoable_draws &&
+      render_target_cache_->IsLastDrawOverForeignContents(
+          normalized_depth_control, normalized_color_mask)) {
+    // Its samplers couldn't be collected without the translated shaders, so the
+    // whole draw is done again.
+    pipeline_cache_->AwaitPipeline(*pipeline);
+    redo_draw_ = true;
+    return true;
+  }
   if (drop_until_ready) {
     // Non-interpretable draw whose shaders weren't translated yet - it has been
     // queued for background creation; skip drawing it until the real pipeline
@@ -8395,6 +8561,15 @@ bool VulkanCommandProcessor::IssueDrawImpl(
     pipeline_cache_->AwaitPipelineCompletion();
     current_pipeline = pipeline->pipeline.load(std::memory_order_acquire);
   }
+  if (!draw_may_not_be_redone &&
+      draw_config_.vulkan_async_wait_unredoable_draws &&
+      (current_pipeline == VK_NULL_HANDLE ||
+       current_pipeline ==
+           pipeline->placeholder_pipeline.load(std::memory_order_acquire))) {
+    draw_may_not_be_redone =
+        render_target_cache_->IsLastDrawOverForeignContents(
+            normalized_depth_control, normalized_color_mask);
+  }
   if (draw_may_not_be_redone &&
       (current_pipeline == VK_NULL_HANDLE ||
        current_pipeline ==
@@ -8408,7 +8583,7 @@ bool VulkanCommandProcessor::IssueDrawImpl(
              vertex_shader->memexport_eM_written() != 0,
              pixel_shader && pixel_shader->memexport_eM_written() != 0);
     }
-    pipeline_cache_->AwaitPipelineCompletion();
+    pipeline_cache_->AwaitPipeline(*pipeline);
     current_pipeline = pipeline->pipeline.load(std::memory_order_acquire);
   }
   if (current_pipeline == VK_NULL_HANDLE &&
@@ -8886,7 +9061,7 @@ bool VulkanCommandProcessor::IssueDrawImpl(
 
   // Cached address plan; memory validity and usage lifetime are independent
   // from fetch register identity. RequestRange remains the residency authority.
-  if (!UpdateVertexInputRanges(*vertex_shader)) return XdDrawFail(__LINE__);
+  if (!UpdateVertexInputRanges(*vertex_shader, pixel_shader)) return XdDrawFail(__LINE__);
   for (uint32_t i = 0; i < vertex_input_count_; ++i) {
     auto& range = vertex_input_ranges_[i];
     if (vfetch_ring_patched_mask_[range.slot >> 5] &
@@ -8990,29 +9165,34 @@ bool VulkanCommandProcessor::IssueDrawImpl(
   if (memexport_vs_compute) {
     VkPipelineLayout memexport_pipeline_layout =
         current_guest_graphics_pipeline_layout_->GetPipelineLayout();
-    VkPipeline memexport_pipeline = GetMemExportComputePipeline(
-        *vertex_shader, vertex_shader_modification, memexport_pipeline_layout,
-        false);
     bool memexport_vs_textures =
         !vertex_shader->GetTextureBindingsAfterTranslation().empty() ||
         !vertex_shader->GetSamplerBindingsAfterTranslation().empty();
+    // A draw that only exports joins the pending batch of its shader; the
+    // batch is dispatched before any other GPU work (SubmitBarriers).
+    VkPipeline memexport_batch_pipeline = VK_NULL_HANDLE;
+    if (cvars::vulkan_memexport_batch && memexport_batch_supported_ &&
+        !is_rasterization_done && !route_to_host &&
+        draw_config_.vulkan_memexport_compute_barrier &&
+        !draw_config_.log_texture_clobber &&
+        (!memexport_vs_textures || stage_bindings_ready[0])) {
+      memexport_batch_pipeline = GetMemExportComputePipeline(
+          *vertex_shader, vertex_shader_modification,
+          memexport_pipeline_layout, true);
+    }
+    // Only the variant the draw needs is created.
+    VkPipeline memexport_pipeline =
+        memexport_batch_pipeline != VK_NULL_HANDLE
+            ? memexport_batch_pipeline
+            : GetMemExportComputePipeline(
+                  *vertex_shader, vertex_shader_modification,
+                  memexport_pipeline_layout, false);
     if (memexport_pipeline != VK_NULL_HANDLE &&
         (!memexport_vs_textures || stage_bindings_ready[0])) {
       uint32_t memexport_set_count_batch =
           memexport_vs_textures
               ? SpirvShaderTranslator::kDescriptorSetTexturesVertex + 1
               : SpirvShaderTranslator::kDescriptorSetConstants + 1;
-      // A draw that only exports joins the pending batch of its shader; the
-      // batch is dispatched before any other GPU work (SubmitBarriers).
-      VkPipeline memexport_batch_pipeline = VK_NULL_HANDLE;
-      if (cvars::vulkan_memexport_batch && memexport_batch_supported_ &&
-          !is_rasterization_done && !route_to_host &&
-          draw_config_.vulkan_memexport_compute_barrier &&
-          !draw_config_.log_texture_clobber) {
-        memexport_batch_pipeline = GetMemExportComputePipeline(
-            *vertex_shader, vertex_shader_modification,
-            memexport_pipeline_layout, true);
-      }
       if (memexport_batch_pipeline != VK_NULL_HANDLE) {
         AddToMemExportBatch(
             *vertex_shader, memexport_batch_pipeline, memexport_pipeline_layout,
@@ -10153,6 +10333,32 @@ void VulkanCommandProcessor::ResolveDeferReport() {
   resolve_defer_reentry_.fill(0);
 }
 
+void VulkanCommandProcessor::DisableUntiling(uint32_t row_offset) {
+  if (untile_unsupported_) {
+    return;
+  }
+  // A single frame can miss the direct resolve, as the first one after a state
+  // is loaded. Only a failure that keeps coming back means strips are needed.
+  constexpr uint32_t kFailedFramesToDisable = 20;
+  constexpr uint64_t kFailedFramesMaxGap = 30;
+  if (untile_failed_frames_ && untile_failed_last_frame_ == frame_current_) {
+    return;
+  }
+  if (!untile_failed_frames_ ||
+      frame_current_ - untile_failed_last_frame_ > kFailedFramesMaxGap) {
+    untile_failed_frames_ = 0;
+  }
+  untile_failed_last_frame_ = frame_current_;
+  if (++untile_failed_frames_ < kFailedFramesToDisable) {
+    return;
+  }
+  untile_unsupported_ = true;
+  XELOGW(
+      "Untile: a strip resolve at row offset {} can't use the direct host "
+      "resolve, going back to drawing every strip",
+      row_offset);
+}
+
 bool VulkanCommandProcessor::IssueCopy() {
   FlushDeferredResolve(ResolveDeferStop::kNextResolve);
   ++draw_state_epoch_;
@@ -10166,7 +10372,8 @@ bool VulkanCommandProcessor::IssueCopy() {
           xenos::kMaxColorRenderTargets;
   // Untiling: the resolves and clears of a strip address its screen rows.
   uint32_t untile_rows = 0;
-  if (cvars::gpu_untile_predicated_tiling && UntileTiled()) {
+  if (cvars::gpu_untile_predicated_tiling && !untile_unsupported_ &&
+      UntileTiled()) {
     UntileSyncPhase();
     untile_resolve_seen_ = true;
     const reg::PA_SC_WINDOW_OFFSET window_offset =
@@ -10399,11 +10606,18 @@ bool VulkanCommandProcessor::IssueCopyImpl(
   // one), and never for ranges the CPU does not read.
   if (uma_direct && cvars::readback_resolve_uma_provider &&
       !cvars::readback_resolve_uma_sync && written_length > 0 &&
-      IsResolveDestinationResident(written_address, written_length)) {
+      IsResolveDestinationResident(written_address, written_length) &&
+      // Drawn straight into a texture: that record already keeps guest RAM
+      // coherent, and requesting the range here would write the bytes back at
+      // once, for every resolve.
+      !shared_memory_->IsRangeValidInSurface(written_address,
+                                             written_length)) {
     const uint64_t resolve_key =
         MakeReadbackResolveKey(written_address, written_length);
     auto& last_write = uma_readback_last_write_[resolve_key];
-    if (last_write) {
+    // The first resolve of a range needs no drain either when a reader can wait
+    // for its submission on its own.
+    if (last_write || cvars::readback_resolve_uma_nonblocking) {
       if (!shared_memory_->RequestRange(written_address, written_length)) {
         PopDebugMarker();
         return false;
@@ -12011,6 +12225,10 @@ void VulkanCommandProcessor::RefreshDrawConfig() {
   next.vulkan_memexport_compute_barrier = cvars::vulkan_memexport_compute_barrier;
   next.vulkan_memexport_vs_compute = cvars::vulkan_memexport_vs_compute;
   next.vulkan_mid_frame_submission_draws = cvars::vulkan_mid_frame_submission_draws;
+  next.starved_submission_draws =
+      cvars::vulkan_starved_submission_draws > 0
+          ? uint32_t(cvars::vulkan_starved_submission_draws)
+          : UINT32_MAX;
   next.vulkan_placeholder_pipelines = cvars::vulkan_placeholder_pipelines;
   next.vulkan_relax_unused_attachment_ops = cvars::vulkan_relax_unused_attachment_ops;
   next.vulkan_render_area_draw_bound = cvars::vulkan_render_area_draw_bound;
@@ -12646,6 +12864,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     // at replay drop their draws. Also persists the driver pipeline cache
     // (throttled) and flushes the shader/pipeline storage files.
     pipeline_cache_->EndSubmission();
+    render_target_cache_->MaybeSavePipelineStorage();
     if (!deferred_setup_command_buffer_.empty()) {
       deferred_setup_command_buffer_.Execute(command_buffer.buffer);
       VkMemoryBarrier setup_barrier;

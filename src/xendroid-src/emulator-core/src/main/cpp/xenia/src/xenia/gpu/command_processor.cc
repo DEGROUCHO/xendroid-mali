@@ -49,6 +49,7 @@
 #include "xenia/gpu/sampler_info.h"
 #include "xenia/gpu/texture_info.h"
 #include "xenia/gpu/xenos_zpd_report.h"
+#include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 
@@ -798,6 +799,29 @@ bool CommandProcessor::IsWorkerThread() const {
   return kernel::XThread::IsInThread(worker_thread_.get());
 }
 
+void CommandProcessor::AutofillGammaRamp256EntryTable(
+    uint32_t write_enable_mask) {
+  // The same linear ramp as Initialize's.
+  write_enable_mask &= 0b111;
+  if (!write_enable_mask) {
+    return;
+  }
+  for (uint32_t i = 0; i < 256; ++i) {
+    const uint32_t value = i * 0x3FF / 0xFF;
+    reg::DC_LUT_30_COLOR& gamma_ramp_entry = gamma_ramp_256_entry_table_[i];
+    if (write_enable_mask & 0b001) {
+      gamma_ramp_entry.color_10_blue = value;
+    }
+    if (write_enable_mask & 0b010) {
+      gamma_ramp_entry.color_10_green = value;
+    }
+    if (write_enable_mask & 0b100) {
+      gamma_ramp_entry.color_10_red = value;
+    }
+  }
+  OnGammaRamp256EntryTableValueWritten();
+}
+
 void CommandProcessor::CallInThread(std::function<void()> fn) {
   if (!has_pending_fns_.load(std::memory_order_acquire) &&
       kernel::XThread::IsInThread(worker_thread_.get())) {
@@ -1247,6 +1271,8 @@ void CommandProcessor::WorkerThreadMain() {
       if (const int32_t stall_spin_us = cvars::gpu_stall_spin_us;
           stall_spin_us > 0 &&
           !xe::cpu::backend::thermal_hot.load(std::memory_order_relaxed) &&
+          !xe::cpu::backend::cpu_clock_limited.load(
+              std::memory_order_relaxed) &&
           Clock::QueryHostUptimeMillis() >=
               xe::cpu::backend::frame_slack_until_ms.load(
                   std::memory_order_relaxed)) {
@@ -1280,7 +1306,9 @@ void CommandProcessor::WorkerThreadMain() {
           break;
         }
         // If we spin around too much, revert to a "low-power" state.
-        if (loop_count > cvars::gpu_stall_spin_iterations) {
+        if (AreMemoryRequestsAwaiting()) {
+          xe::threading::Sleep(std::chrono::microseconds(50));
+        } else if (loop_count > cvars::gpu_stall_spin_iterations) {
           constexpr int wait_time_ms = 2;
           xe::threading::Wait(write_ptr_index_event_.get(), true,
                               std::chrono::milliseconds(wait_time_ms));
@@ -1689,12 +1717,15 @@ uint32_t CommandProcessor::GuestReadPtrOffset(int32_t offset) const {
 }
 
 void CommandProcessor::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
+  // Hold the worker until both pointers are back at the start of the new ring.
+  write_ptr_index_ = 0xBAADF00D;
   read_ptr_index_ = 0;
   primary_buffer_ptr_ = ptr;
   primary_buffer_size_ = uint32_t(1) << (size_log2 + 3);
 
   std::memset(kernel_state_->memory()->TranslatePhysical(primary_buffer_ptr_),
               0, primary_buffer_size_);
+  write_ptr_index_ = 0;
 }
 
 void CommandProcessor::EnableReadPointerWriteBack(uint32_t ptr,
@@ -1802,9 +1833,12 @@ void CommandProcessor::HandleSpecialRegisterWrite(uint32_t index,
   // Scratch register writeback.
   if (index >= XE_GPU_REG_SCRATCH_REG0 && index <= XE_GPU_REG_SCRATCH_REG7) {
     uint32_t scratch_reg = index - XE_GPU_REG_SCRATCH_REG0;
-    if ((1 << scratch_reg) & regs.values[XE_GPU_REG_SCRATCH_UMSK]) {
-      // Enabled - write to address.
-      uint32_t scratch_addr = regs.values[XE_GPU_REG_SCRATCH_ADDR];
+    const uint32_t scratch_mask = regs.values[XE_GPU_REG_SCRATCH_UMSK];
+    if ((1 << scratch_reg) & scratch_mask) {
+      // Enabled - write to address. SCRATCH_ADDR is 32-byte aligned, bits 16-17
+      // of SCRATCH_UMSK are the endianness.
+      uint32_t scratch_addr =
+          regs.values[XE_GPU_REG_SCRATCH_ADDR] & ~uint32_t(31);
       uint32_t mem_addr = scratch_addr + (scratch_reg * 4);
       // A REG4 value that is not one of the known per-frame callbacks is
       // interesting once, but "known" is a hardcoded list from one title:
@@ -1828,7 +1862,10 @@ void CommandProcessor::HandleSpecialRegisterWrite(uint32_t index,
                rare_install ? "  <== RARE INSTALL" : "");
       }
       BeforeCpuMemoryWrite(mem_addr, sizeof(uint32_t));
-      xe::store_and_swap<uint32_t>(memory_->TranslatePhysical(mem_addr), value);
+      xe::store<uint32_t>(
+          memory_->TranslatePhysical(mem_addr),
+          xenos::GpuSwapInline(
+              value, static_cast<xenos::Endian>((scratch_mask >> 16) & 3)));
       xe::threading::BumpGuestWakeGeneration();
     }
   } else {

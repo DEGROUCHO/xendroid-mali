@@ -91,10 +91,9 @@ void GetSubresourcesFromFetchConstant(
     mip_min_level = 0;
     mip_max_level = 0;
   } else {
-    mip_min_level = std::min(uint32_t(fetch.mip_min_level), size_mip_max_level);
-    mip_max_level =
-        std::max(std::min(uint32_t(fetch.mip_max_level), size_mip_max_level),
-                 mip_min_level);
+    // A MipMinLevel above MipMaxLevel reads MipMaxLevel.
+    mip_max_level = std::min(uint32_t(fetch.mip_max_level), size_mip_max_level);
+    mip_min_level = std::min(uint32_t(fetch.mip_min_level), mip_max_level);
   }
   if (mip_max_level != 0) {
     // mip_min_level is sampler state, not a sign that the base is missing: the

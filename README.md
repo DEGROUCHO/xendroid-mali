@@ -32,7 +32,9 @@
 <p align="center">
   <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/%F0%9F%92%96%20Support%20the%20project-Donate-ff5c8a?style=for-the-badge&logo=kofi&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="52"></a>
 </p>
-<p align="center"><sub>Free forever, built on a real phone in spare hours. If it runs your games, a small donation pays for more games, more fps and cooler phones.</sub></p>
+<p align="center"><b>More than 12,000 downloads. No ads, no paid version, no locked features.</b><br>
+Just one test phone and a lot of late nights. If only one download in a hundred had left a coffee,<br>
+there would already be a second phone on the desk. <a href="https://ko-fi.com/degroucho"><b>Be that one.</b></a></p>
 
 <p align="center">
   <a href="../../releases/latest"><b>⬇️ Download the APK</b></a>
@@ -63,7 +65,7 @@ The biggest update since the first public release.
 
 Update in place: games, settings and save states are kept. [Full notes and download](../../releases/latest)
 
-> 💖 **Everything here is free, made in spare hours on one phone.** If it gave you a game back this year, [a small donation](https://ko-fi.com/degroucho) pays for test devices, so the next fix can cover your phone too.
+> 💖 **Think of the game you finally got to play again.** It took a lot of evenings to get here, and it cost you nothing. If it was worth a coffee to you, [this is the place to leave one](https://ko-fi.com/degroucho).
 
 <br>
 
@@ -93,7 +95,7 @@ Update in place: games, settings and save states are kept. [Full notes and downl
 
 | Game | Early Mali builds | **This release** | What changed |
 |:--|:--:|:--:|:--|
-| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | The first game of this fork: stripes and rainbow textures fixed; its tuning became the default for every game · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
+| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | October build; 33–45 in heavy battles on 1.0.5 · the first game of this fork: stripes and rainbow textures fixed; its tuning became the default for every game · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
 | Call of Duty: Black Ops | 5–10 fps | **44–60 fps** | Global guest lock removed; memory coherency rebuilt; faster CPU recompiler (1.0.0) · also playable on a **Dimensity 8100** [#16](../../issues/16) |
 | Grand Theft Auto IV | 24 fps | **33–42 fps** | Fewer 4x transfers; black flashing fixed; split-screen tiling drawn once (−33% draws, 1.0.0) |
 | Halo: Reach | ~20 fps, rainbow artifacts | **30 fps** steady | MSAA 2×2 layout (+30%); rainbow fixed; GPU export copies cut from 24–34 MB to 0.3 MB per frame |
@@ -136,7 +138,7 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
   <img src="docs/media/stability-1.0.5.png" width="820" alt="77 of 77 test runs without a crash; Black Ops 2 freeze from 4 seconds to 0.05; failed starts of Need for Speed: Most Wanted from 40 percent to zero">
 </p>
 
-> 💖 **These numbers come from one phone and a lot of evenings.** [Buy the project a coffee](https://ko-fi.com/degroucho): the next chart can include your phone.
+> 💖 **Every number above comes from one single phone.** If yours is a different one, its bugs are the ones nobody here can see. [Help pay for the next test phone](https://ko-fi.com/degroucho).
 
 <br>
 
@@ -299,6 +301,7 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 1. **Download** `xendroid-mali-*.apk` from [Releases](../../releases/latest) and install it (Android 10+, arm64).
 2. **Open the app** and pick the folder that holds your games.
 3. **Tap a game.** The first launch compiles shaders, so the first minutes can stutter. After that it smooths out.
+4. **It runs?** Then you know what to do: [☕ leave a coffee](https://ko-fi.com/degroucho). It takes less time than the first loading screen.
 
 > [!IMPORTANT]
 > This project ships **no games, BIOS, keys or copyrighted content**. Use dumps of games you own.
@@ -451,6 +454,12 @@ Yes. The first time each game runs, its shaders are compiled. They are cached, s
 </details>
 
 <details>
+<summary><b>Is it really free? Then why the donation links?</b></summary>
+<br>
+Yes: every feature, for everyone, with no ads. Donations are the only income this project has, and they go into test phones and development time. If the app runs your games, <a href="https://ko-fi.com/degroucho">a coffee on Ko-fi</a> is the fairest thank-you there is.
+</details>
+
+<details>
 <summary><b>Where do I get games, BIOS or keys?</b></summary>
 <br>
 Not here. This project contains only the emulator. Dump the games you own.
@@ -543,14 +552,22 @@ The most useful contributions are **device reports** (phone, SoC, GPU driver, ga
 
 ## 💚 Support the project
 
-XenDroid Ultimate Mali is free, and it will stay free. It is built one game and one frame at a time, on a real phone, in spare hours.
+XenDroid Ultimate Mali is free, and it will stay free. No ads, no paid version, nothing held back for supporters.
 
-If it turned your phone into an Xbox 360 and you would like to say thanks, a small donation keeps the work going: more games booting, more fps, cooler phones, better audio. Never required, always appreciated.
+That also means that nobody pays for it, unless you decide to. Behind every game in the list there are evenings of crashes, black screens and one more try, all on the same hard-working phone.
+
+**What your donation does:**
+
+- 📱 **More test phones.** Bugs on Mali-G610, G615, G710 and G715 are fixed blind today, from logs alone.
+- 🎮 **More games that boot,** and more of them at full speed.
+- 🌙 **More evenings** spent here, on the problems you report.
+
+Most people download, play and never see this page again. You've read this far: be the exception.
 
 <p align="center">
   <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/Support%20XenDroid%20Mali-Donate-ff5c8a?style=for-the-badge&logo=kofi&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="38"></a>
 </p>
-<p align="center"><sub>One-time or monthly, no account needed. Starring the repo and sending device reports help just as much. Thank you! 🙏</sub></p>
+<p align="center"><sub>Any amount counts. Can't right now? No hard feelings: a ⭐ and a device report help too. Thank you! 🙏</sub></p>
 
 ## 🙏 Credits
 

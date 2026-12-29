@@ -556,6 +556,12 @@ That also means that nobody pays for it, unless you decide to. Behind every game
 
 Most people download, play and never see this page again. You've read this far: be the exception.
 
+### 🏆 Hall of Fame
+
+Everyone who donates can have their name here, and inside the app from the next version, where every player will see it. Any amount counts: write the name you want to show in the Ko-fi message. No name, no problem: you stay anonymous.
+
+<p align="center"><b>The first place is still free. Will it be yours?</b></p>
+
 <p align="center">
   <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/Support%20XenDroid%20Mali-Donate-ff5c8a?style=for-the-badge&logo=kofi&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="38"></a>
 </p>

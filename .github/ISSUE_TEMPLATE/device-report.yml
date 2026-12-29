@@ -55,3 +55,7 @@ body:
     attributes:
       label: Notes, artifacts, screenshots
       description: Drag in-game screenshots here. Note whether the phone was charging or hot.
+  - type: markdown
+    attributes:
+      value: |
+        💖 XenDroid Mali is free. If it helps you, a [donation on Ko-fi](https://ko-fi.com/degroucho) pays for test phones and more fixes.

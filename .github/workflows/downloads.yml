@@ -1,0 +1,32 @@
+name: Download counter
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add up the downloads of every release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          total=$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[].assets[].download_count' | awk '{s+=$1} END {print s+0}')
+          old=$(gh api "repos/$REPO/contents/downloads.json?ref=badges" --jq .content 2>/dev/null \
+            | base64 -d | jq -r '.message' | tr -d ',' || echo 0)
+          # A retired release must never make the counter go backwards.
+          if [ "$total" -le "${old:-0}" ]; then echo "unchanged: $old"; exit 0; fi
+          pretty=$(echo "$total" | sed -E ':a;s/^([0-9]+)([0-9]{3})/\1,\2/;ta')
+          printf '{"schemaVersion":1,"label":"downloads","message":"%s","color":"2edc5a","labelColor":"0d1117","style":"for-the-badge"}\n' "$pretty" > downloads.json
+          sha=$(gh api "repos/$REPO/contents/downloads.json?ref=badges" --jq .sha 2>/dev/null || true)
+          gh api -X PUT "repos/$REPO/contents/downloads.json" -f branch=badges \
+            -f message="Downloads: $pretty" -f content="$(base64 -w0 downloads.json)" ${sha:+-f sha="$sha"} > /dev/null
+          echo "$pretty"

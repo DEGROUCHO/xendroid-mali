@@ -2,12 +2,12 @@
   <img src="docs/media/banner.png" alt="XenDroid Ultimate Mali: the best way to play Xbox 360 on a Mali phone, tuned on the POCO X7 Pro">
 </p>
 
-<h3 align="center">The best way to play Xbox 360 games on a Mali phone.</h3>
-<p align="center">Born on a POCO X7 Pro and tuned on it every day: <b>47 games</b> in the compatibility list, <b>31 playable</b>, up to <b>60 fps</b>.</p>
+<h3 align="center">The best Xbox 360 emulator for Mali and MediaTek phones.</h3>
+<p align="center">Built to be the fastest and the most compatible in its field, and better with every release: <b>47 games</b> in the compatibility list, <b>31 playable</b>, up to <b>60 fps</b>.</p>
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DEGROUCHO/xendroid-mali?style=for-the-badge&label=download&color=2edc5a&labelColor=0d1117" alt="Download"></a>
-  <a href="../../releases"><img src="https://img.shields.io/badge/downloads-12k%2B-2edc5a?style=for-the-badge&labelColor=0d1117" alt="Downloads"></a>
+  <a href="../../releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FDEGROUCHO%2Fxendroid-mali%2Fbadges%2Fdownloads.json" alt="Downloads"></a>
   <a href="../../stargazers"><img src="https://img.shields.io/github/stars/DEGROUCHO/xendroid-mali?style=for-the-badge&color=2edc5a&labelColor=0d1117" alt="Stars"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2edc5a?style=for-the-badge&labelColor=0d1117" alt="License"></a>
   <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/donate-%E2%99%A5-ff5c8a?style=for-the-badge&labelColor=0d1117" alt="Donate"></a>
@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/API-Vulkan-ac162c?style=flat-square&logo=vulkan&logoColor=white" alt="Vulkan">
   <img src="https://img.shields.io/badge/GPU-Arm%20Mali-0091bd?style=flat-square&logo=arm&logoColor=white" alt="Arm Mali">
   <img src="https://img.shields.io/badge/SoC-MediaTek%20Dimensity-ec9430?style=flat-square" alt="MediaTek Dimensity">
-  <img src="https://img.shields.io/badge/runs%20on-POCO%20X7%20Pro%20%7C%20X8%20Pro%20%7C%20Xiaomi%2015T-ff6900?style=flat-square" alt="Runs on POCO X7 Pro, POCO X8 Pro and Xiaomi 15T">
+  <img src="https://img.shields.io/badge/made%20for-every%20Mali%20%26%20MediaTek%20phone-ff6900?style=flat-square" alt="Made for every Mali and MediaTek phone">
   <img src="https://img.shields.io/badge/UI-English%20%7C%20Italiano%20%7C%20%E4%B8%AD%E6%96%87-555?style=flat-square" alt="English / Italiano / 中文">
 </p>
 

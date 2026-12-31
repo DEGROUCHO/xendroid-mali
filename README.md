@@ -2,8 +2,9 @@
   <img src="docs/media/banner.png" alt="XenDroid Ultimate Mali: the best way to play Xbox 360 on a Mali phone, tuned on the POCO X7 Pro">
 </p>
 
-<h3 align="center">The best Xbox 360 emulator for Mali and MediaTek phones.</h3>
-<p align="center">Built to be the fastest and the most compatible in its field, and better with every release: <b>47 games</b> in the compatibility list, <b>31 playable</b>, up to <b>60 fps</b>.</p>
+<h2 align="center">👑 The king of Xbox 360 emulation on Mali.</h2>
+<p align="center">The best Xbox 360 experience you can have on a Mali or MediaTek phone, and better with every release:<br>
+<b>31 playable games</b>, up to <b>60 fps</b>, at full image quality.</p>
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DEGROUCHO/xendroid-mali?style=for-the-badge&label=download&color=2edc5a&labelColor=0d1117" alt="Download"></a>
@@ -23,10 +24,20 @@
 </p>
 
 
+<div align="center">
+
+| Black Ops II | Dante's Inferno | Black Ops | Modern Warfare 2 | NFS: Most Wanted | GTA IV | AC Rogue | Halo: Reach |
+|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
+| **60 fps** | **60 fps** | **44–60 fps** | **33–57 fps** | **44–51 fps** | **33–42 fps** | **31–40 fps** | **30 fps** locked |
+
+</div>
+<p align="center"><sub>Measured in gameplay on a POCO X7 Pro (Dimensity 8400, Mali-G720). Reach is locked to 30 on the console too. <a href="#-performance">How we measure</a></sub></p>
+
 <p align="center">
-  A performance fork of <a href="https://github.com/rfandango/XenDroid">XenDroid</a> (Xenia on Android).<br>
-  Upstream was built for Snapdragon/Adreno: on Mali it ran slowly and drew broken images.<br>
-  This fork rebuilds the hot paths for <b>Arm Mali</b> and <b>MediaTek Dimensity</b>, without lowering image quality.
+  🏆 <b>Speed:</b> Black Ops went from 5–10 fps to 44–60, Assassin's Creed Rogue gained another 30–40% in 1.0.5.<br>
+  🎨 <b>Picture:</b> stripes, rainbow textures and flickering blocks on Mali fixed at the source, with no cut in quality.<br>
+  🛡️ <b>Stability:</b> 77 of our 77 test runs for 1.0.5 finished without a crash.<br>
+  📱 <b>Made for Mali first:</b> not a Snapdragon emulator that also happens to start on your phone.
 </p>
 
 <p align="center">
@@ -95,7 +106,7 @@ Update in place: games, settings and save states are kept. [Full notes and downl
 
 | Game | Early Mali builds | **This release** | What changed |
 |:--|:--:|:--:|:--|
-| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | 33–45 in the most intense battles · the first game of this fork: stripes and rainbow textures fixed; its tuning became the default for every game · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
+| Call of Duty: Modern Warfare 2 | ~20 fps, striped picture | **44–57 fps** | 33–45 in the most intense battles · the first game of this project: stripes and rainbow textures fixed; its tuning became the default for every game · also 45–60 on a **Dimensity 8100** [#19](../../issues/19) |
 | Call of Duty: Black Ops | 5–10 fps | **44–60 fps** | Global guest lock removed; memory coherency rebuilt; faster CPU recompiler (1.0.0) · also playable on a **Dimensity 8100** [#16](../../issues/16) |
 | Grand Theft Auto IV | 24 fps | **33–42 fps** | Fewer 4x transfers; black flashing fixed; split-screen tiling drawn once (−33% draws, 1.0.0) |
 | Halo: Reach | ~20 fps, rainbow artifacts | **30 fps** steady | MSAA 2×2 layout (+30%); rainbow fixed; GPU export copies cut from 24–34 MB to 0.3 MB per frame |
@@ -110,7 +121,7 @@ Update in place: games, settings and save states are kept. [Full notes and downl
 <summary><b>🎯 Where it all started: Modern Warfare 2</b></summary>
 <br>
 
-Modern Warfare 2 was the first game this fork ran on a Mali phone, and most of the Mali work began there.
+Modern Warfare 2 was the first game this project ran on a Mali phone, and most of the Mali work began there.
 
 - **The picture.** At first, gameplay was covered by horizontal stripes: rows of old frames that never went away. The cause was how rectangle lists were expanded on Mali. They now go through the vertex shader, and the stripes are gone. The rainbow-noise textures and particles were fixed next.
 - **The speed.** Profiling MW2 showed that the command processor, not the GPU, was the limit. A quarter of its time went into `mprotect` page watching. Pages the game rewrites every frame are now left unwatched, which cut CPU time per frame by 13–18%.
@@ -320,7 +331,9 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 
 ## 🔬 How it works
 
-Xenia translates Xbox 360 PowerPC code to ARM64 and Xbox 360 GPU commands to Vulkan. On Mali, most of the cost and almost every visual bug sat in the second half of that chain. That half is where this fork does most of its work.
+XenDroid Ultimate Mali is built on [XenDroid](https://github.com/rfandango/XenDroid), the Android port of [Xenia](https://github.com/xenia-project/xenia). That base was made for Snapdragon/Adreno: on Mali it ran slowly and drew broken images, so this project rebuilt the hot paths for Arm Mali and MediaTek Dimensity.
+
+The emulator translates Xbox 360 PowerPC code to ARM64 and Xbox 360 GPU commands to Vulkan. On Mali, most of the cost and almost every visual bug sat in the second half of that chain. That half is where this project does most of its work.
 
 <p align="center">
   <img src="docs/media/pipeline.png" width="900" alt="Pipeline: Xbox 360 game, ARM64 JIT, command processor, Vulkan renderer, Mali GPU">

@@ -4,7 +4,7 @@
 
 <h2 align="center">👑 The king of Xbox 360 emulation on Mali.</h2>
 <p align="center">The best Xbox 360 experience you can have on a Mali or MediaTek phone, and better with every release:<br>
-<b>31 playable games</b>, up to <b>60 fps</b>, at full image quality.</p>
+<b>60+ games</b> already running, up to <b>60 fps</b>, at full image quality.</p>
 
 <p align="center">
   <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DEGROUCHO/xendroid-mali?style=for-the-badge&label=download&color=2edc5a&labelColor=0d1117" alt="Download"></a>
@@ -160,10 +160,18 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 
 ## 🎮 Game compatibility
 
+<p align="center"><b>61 games running, 32 of them playable, and that is only what people have told us so far.</b><br>
+Most fixes go into the shared core, not into a single game. Yours isn't in the list? Try it: there's a good chance it runs.</p>
+
 <p align="center">
-  <img src="docs/media/compatibility.png" width="900" alt="47 games: 31 playable, 12 that run, 4 with graphics problems. The full list is in the table below.">
+  <img src="docs/media/compatibility.png" width="900" alt="61 games running on Mali: 32 playable, 18 that run below 30 fps or are not measured yet, 11 with bugs to fix. Details are in the tables below.">
 </p>
-<p align="center"><b>47 games in the list, 31 of them playable.</b> Every row comes from our own runs or from a player who wrote to us. Thank you all!</p>
+
+**Phone, fps and notes for every game:**
+
+<details>
+<summary><b>✅ Playable (32)</b></summary>
+<br>
 
 | Game | Status | FPS (POCO X7 Pro unless noted) | Notes |
 |:--|:--:|:--:|:--|
@@ -177,13 +185,9 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 | Call of Duty: Modern Warfare 2 | ✅ Playable | 44–57 | Measured on an October build |
 | Grand Theft Auto IV | ✅ Playable | 33–42 | Savestates · no black flashing · also runs smoothly on a Dimensity 8400+ (player report) |
 | Halo: Reach | ✅ Great | 30 locked | Steady at its own cap, even hot · savestates |
-| Forza Horizon | 🟡 Runs | ~24 | Player reports on POCO X7 Pro and POCO X8 Pro: stable |
-| Forza Horizon 2 | 🟡 Runs | ~24 | Player reports on POCO X7 Pro and POCO X8 Pro: stable |
 | Metal Gear Rising: Revengeance | ✅ Playable | 30–45 | Smooth combat and boss fights, 30 fps at default settings (player reports) · [📸 screenshots](#player-screenshots) · player report [#2](../../issues/2) · finished on a **Dimensity 8100** at 30+ [#35](../../issues/35) |
-| Midnight Club: Los Angeles | 🟡 Runs | ~21 | Steady while driving, no graphical glitches; slower after long sessions · player report [#1](../../issues/1) |
 | WWE 2K14 | ✅ Playable | 39–43 in the ring | Entrances 24–30 · savestates · [📸 screenshots](#player-screenshots) · fixed after player report [#3](../../issues/3) · ~20 on a small Dimensity 6080 [#7](../../issues/7) |
 | Armored Core: For Answer | ✅ Playable | 30 | Steady on battery at default settings; only a little warm after 20–25 minutes · player report [#11](../../issues/11) |
-| GRID 2 | 🟡 Runs | 20–30 | 29–30 on clean laps, 19–23 during crashes · player report [#8](../../issues/8) |
 | UFC Undisputed 3 | ✅ Playable | 40–50 | No rendering or audio issues; lock 30 for long sessions without a cooler (player review) |
 | Forza Motorsport 2 | ✅ Playable | ~50 | No graphical glitches, smooth (player review) |
 | Mirror's Edge | ✅ Playable | 35–45 outdoors · ~56 indoors | With the community patches on; some shadow flicker and late streaming in two cutscenes (player review) |
@@ -202,6 +206,20 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 | Import Tuner Challenge | ✅ Playable | — | Turn on its community patch: without it the screen goes black after the first race (player report, POCO X8 Pro) |
 | FIFA 16 | ✅ Playable | 47–60 | **Fixed in q664:** players froze and slid forward when touching the ball, and half of the pitch was black. Both gone; clean audio (reported in a player review) · also 49–57 on a Snapdragon 8 Gen 3 [#37](../../issues/37) |
 | Dead or Alive Xtreme 2 | ✅ Playable | 30 | **Fixed in q664:** it hung on the main menu and in cutscenes. Now reaches Zack Island and its shops (reported in a player review) |
+| Gears of War | ✅ Playable | — | "Works perfectly" (player report) |
+
+</details>
+
+<details>
+<summary><b>🟡 Runs, below 30 fps or not measured yet (18)</b></summary>
+<br>
+
+| Game | Status | FPS (POCO X7 Pro unless noted) | Notes |
+|:--|:--:|:--:|:--|
+| Forza Horizon | 🟡 Runs | ~24 | Player reports on POCO X7 Pro and POCO X8 Pro: stable |
+| Forza Horizon 2 | 🟡 Runs | ~24 | Player reports on POCO X7 Pro and POCO X8 Pro: stable |
+| Midnight Club: Los Angeles | 🟡 Runs | ~21 | Steady while driving, no graphical glitches; slower after long sessions · player report [#1](../../issues/1) |
+| GRID 2 | 🟡 Runs | 20–30 | 29–30 on clean laps, 19–23 during crashes · player report [#8](../../issues/8) |
 | Spider-Man: Web of Shadows | 🟡 Runs | 19–27 | Some faces and Central Park walls don't render (player review) |
 | Assassin's Creed II | 🟡 Runs | 25–30 | On a **Google Pixel 9**, build q655 · player report [#29](../../issues/29) |
 | Halo 3 | 🟡 Runs | — | On an **Anbernic RG 477M**; 1.0.5 makes the triggers of this kind of handheld work · player report [#40](../../issues/40) |
@@ -210,14 +228,36 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 | The King of Fighters XIII | 🟡 Runs | — | Plays with slowdowns on a **ROG Phone 6D Ultimate** · player report [#45](../../issues/45) |
 | Pro Evolution Soccer 2017 | 🟡 Runs | — | On a **Tecno Camon 30 Pro** (Dimensity 8200, player report) |
 | International Cricket 2010 | 🟡 Runs | — | On a **Tecno Camon 30 Pro** (Dimensity 8200, player report) |
+| Batman: Arkham Origins | 🟡 Next version | 30 | In gameplay on our test build; on 1.0.5 the menu can stay black · [#31](../../issues/31) |
+| Resident Evil: Revelations 2 | 🟡 Runs | 20–22 | Half the campaign played on a **Dimensity 8100** · player report [#27](../../issues/27) |
+| FIFA 18 | 🟡 Runs | ~4 | On a very small **Unisoc T606**: a stronger phone has far more room · player report [#25](../../issues/25) |
+| FIFA 19 | 🟡 Runs | ~5 | On a very small **Unisoc T606**: a stronger phone has far more room · player report [#33](../../issues/33) |
+| Army of Two: The 40th Day | 🟡 Runs | ~4 | On a very small **Unisoc T606**: a stronger phone has far more room · player report [#25](../../issues/25) |
+| Tomb Raider | 🟡 Runs | ~4 | On a very small **Unisoc T606**: a stronger phone has far more room · player report [#25](../../issues/25) |
+
+</details>
+
+<details>
+<summary><b>🟠 Runs, with bugs to fix (11)</b></summary>
+<br>
+
+| Game | Status | FPS (POCO X7 Pro unless noted) | Notes |
+|:--|:--:|:--:|:--|
 | Forza Motorsport 3 | 🟠 Issues | 40–45 | Broken shadows, flickering lighting, late textures, audio crackle (player review) |
 | Forza Motorsport 4 | 🟠 Issues | 40–45 | Same as Forza Motorsport 3 (player review) |
 | Assassin's Creed | 🟠 Issues | — | The whole scene draws since 1.0.1; some lights shine through walls · player report [#17](../../issues/17) |
 | Battlefield 2: Modern Combat | 🟠 Issues | — | Black textures and smoke on a small Helio G99 · player report [#10](../../issues/10) |
+| BioShock | 🟠 Issues | — | Graphics glitches on a **Dimensity 8100** · player report [#27](../../issues/27) |
+| Ninja Gaiden II | 🟠 Issues | — | Plays, then freezes after a while · player report [#55](../../issues/55) |
+| Pro Evolution Soccer 2013 | 🟠 Issues | — | Runs with graphics errors (player report, POCO X7 Pro) |
+| Rise of the Tomb Raider | 🟠 Issues | — | Graphics glitches on a small Unisoc T606 · player report [#25](../../issues/25) |
+| Snoopy Flying Ace | 🟠 Issues | — | Menus are fine, the 3D levels are distorted · player report [#48](../../issues/48) |
+| Soulcalibur | 🟠 Issues | — | Slow and without sound · player report [#47](../../issues/47) |
+| Megamind: Ultimate Showdown | 🟠 Issues | — | Smooth at first, then closes on a **Redmi Note 12 Pro 5G** · player report [#50](../../issues/50) |
 
-<p><b>Also seen in game,</b> but far too slow on the small Unisoc T606 they were tried on: FIFA 18, Army of Two: The 40th Day and Tomb Raider (<a href="../../issues/25">#25</a>). The "player review" rows come from a detailed test of eight games on a POCO X7 Pro by <b>tsukyo25</b> on Reddit: two of the games that review found broken, FIFA 16 and Dead or Alive Xtreme 2, are fixed in q664. Thank you!</p>
+</details>
 
-<p>✅ playable · 🟡 plays below 30 fps, or not measured yet · 🟠 plays with major bugs · ❌ does not reach gameplay · — not measured · player reports come from people running this build on their own phones. Tried another game? <a href="../../issues/new?template=device-report.yml">Tell us how it runs</a>.</p>
+<p align="center"><sub>Every row comes from our own runs or from a player on their own phone. "Player review": a detailed test of eight games on a POCO X7 Pro by <b>tsukyo25</b> on Reddit. "—": not measured. Thank you all!</sub></p>
 
 <p align="center"><b>Your game runs?</b> ⭐ <a href="../../stargazers">Star the repo</a> · 💖 <a href="https://ko-fi.com/degroucho">Donate</a> · 📝 <a href="../../issues/new?template=device-report.yml">Report it</a></p>
 
@@ -423,7 +463,7 @@ Disc images (<code>.iso</code>), compressed images (<code>.zar</code>, made by t
 <details>
 <summary><b>Which games work?</b></summary>
 <br>
-See the <a href="#-game-compatibility">compatibility table</a>: six games measured in depth plus the ones players have reported. The changes are in the shared core, not per game, so other titles benefit too. Compatibility reports are welcome.
+See the <a href="#-game-compatibility">compatibility table</a>: 61 games so far, and it only holds what we and the players have tried. Most changes are in the shared core, so games outside the list benefit too: try yours. Compatibility reports are welcome.
 </details>
 
 <details>

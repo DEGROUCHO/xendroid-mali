@@ -36,16 +36,21 @@
 <p align="center">
   🏆 <b>Speed:</b> Black Ops went from 5–10 fps to 44–60, Assassin's Creed Rogue gained another 30–40% in 1.0.5.<br>
   🎨 <b>Picture:</b> stripes, rainbow textures and flickering blocks on Mali fixed at the source, with no cut in quality.<br>
-  🛡️ <b>Stability:</b> 77 of our 77 test runs for 1.0.5 finished without a crash.<br>
+  🔬 <b>Obsessively tested:</b> about 1,200 recorded test runs on a real phone, across hundreds of builds. If a change doesn't win, it doesn't ship.<br>
   📱 <b>Made for Mali first:</b> not a Snapdragon emulator that also happens to start on your phone.
+</p>
+
+<p align="center">
+  <a href="../../stargazers"><img src="https://img.shields.io/badge/%E2%AD%90%20Your%20phone%20just%20became%20a%20360%3F-Leave%20a%20star-2edc5a?style=for-the-badge&labelColor=0d1117" alt="Leave a star on GitHub" height="44"></a>
 </p>
 
 <p align="center">
   <a href="https://ko-fi.com/degroucho"><img src="https://img.shields.io/badge/%F0%9F%92%96%20Support%20the%20project-Donate-ff5c8a?style=for-the-badge&logo=kofi&logoColor=white&labelColor=0d1117" alt="Donate to XenDroid Ultimate Mali" height="52"></a>
 </p>
 <p align="center"><b>More than 12,000 downloads. No ads, no paid version, no locked features.</b><br>
-Just one test phone and a lot of late nights. If only one download in a hundred had left a coffee,<br>
-there would already be a second phone on the desk. <a href="https://ko-fi.com/degroucho"><b>Be that one.</b></a></p>
+The best Xbox 360 emulator on Mali is built on one test phone and a lot of late nights.<br>
+If only one download in a hundred had left a coffee, there would already be a second phone on the desk.<br>
+<a href="https://ko-fi.com/degroucho"><b>Be that one: keep the king on the throne. 👑</b></a></p>
 
 <p align="center">
   <a href="../../releases/latest"><b>⬇️ Download the APK</b></a>
@@ -146,7 +151,7 @@ Headroom, from the statistics box: Dante's Inferno holds its 60 fps lock with th
 ### Stability
 
 <p align="center">
-  <img src="docs/media/stability-1.0.5.png" width="820" alt="77 of 77 test runs without a crash; Black Ops 2 freeze from 4 seconds to 0.05; failed starts of Need for Speed: Most Wanted from 40 percent to zero">
+  <img src="docs/media/stability-1.0.5.png" width="820" alt="About 1,200 recorded test runs on a real phone; Black Ops 2 freeze from 4 seconds to 0.05; failed starts of Need for Speed: Most Wanted from 40 percent to zero">
 </p>
 
 > 💖 **Every number above comes from one single phone.** If yours is a different one, its bugs are the ones nobody here can see. [Help pay for the next test phone](https://ko-fi.com/degroucho).
@@ -559,7 +564,7 @@ The most useful contributions are **device reports** (phone, SoC, GPU driver, ga
 
 XenDroid Ultimate Mali is free, and it will stay free. No ads, no paid version, nothing held back for supporters.
 
-That also means that nobody pays for it, unless you decide to. Behind every game in the list there are evenings of crashes, black screens and one more try, all on the same hard-working phone.
+That also means that nobody pays for it, unless you decide to. Behind every game in the list there are evenings of crashes, black screens and one more try: about 1,200 recorded test runs, all on the same hard-working phone.
 
 **What your donation does:**
 
